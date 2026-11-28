@@ -1048,15 +1048,29 @@
                 // Show why the lookup failed (which providers, what error) instead of a bare "Unavailable"
                 errEl.innerText = data.error || '';
                 errEl.classList.toggle('hidden', !data.error);
+                return !data.error;
             } catch (e) {
                 ipEl.innerText = "Error";
                 errEl.innerText = `Could not reach the dashboard backend (${e.message})`;
                 errEl.classList.remove('hidden');
                 console.error("Public IP refresh dropped:", e);
+                return false;
             } finally {
                 btn.disabled = false;
                 if (icon) icon.classList.remove('animate-spin');
             }
+        }
+
+        // Re-check the public IP shortly after the WireGuard tunnel changes. Debounced so
+        // the switch handler and the status poll noticing the same change only trigger one
+        // check; retries once if the first attempt fails while the tunnel is still settling.
+        let publicIpAutoTimer = null;
+        function schedulePublicIpRefresh(delayMs = 2500) {
+            clearTimeout(publicIpAutoTimer);
+            publicIpAutoTimer = setTimeout(async () => {
+                const ok = await refreshPublicIp();
+                if (!ok) publicIpAutoTimer = setTimeout(refreshPublicIp, 5000);
+            }, delayMs);
         }
 
         function showSpeedtestResult(r) {
@@ -1117,13 +1131,22 @@
             }
         }
 
+        let lastWindscribeKey = null;   // "<location>|<interface up>" from the previous poll
+
         async function loadWindscribeStatus() {
             const activeEl = document.getElementById('wg-active-location');
             const select = document.getElementById('wg-location-select');
             try {
                 const res = await fetch('/api/windscribe/status');
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
                 const data = await res.json();
                 activeEl.innerText = data.active_location || "(none)";
+                // Tunnel changed since the last poll (switch from here, the CLI, or another
+                // client) → the public IP changed with it. Skipped on the first poll: the
+                // page-load IP check already covers that.
+                const key = `${data.active_location || ''}|${data.interface_up}`;
+                if (lastWindscribeKey !== null && key !== lastWindscribeKey) schedulePublicIpRefresh();
+                lastWindscribeKey = key;
                 // Reflect the actual active location in the dropdown, once options exist
                 if (windscribeLocationsLoaded && data.active_location) {
                     select.value = data.active_location;
@@ -1177,6 +1200,7 @@
                 btn.disabled = false;
                 btn.innerText = "Switch";
                 loadWindscribeStatus();
+                schedulePublicIpRefresh();   // success, revert or failure: the tunnel was touched
             }
         }
 
