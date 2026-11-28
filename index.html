@@ -350,6 +350,7 @@
                     <span id="public-ip-address" class="text-lg font-bold font-mono text-slate-200 tracking-wider">--.---.---.---</span>
                 </div>
                 <div class="text-[10px] font-mono text-slate-500 text-right mt-2">Checked: <span id="public-ip-checked-at">Never</span></div>
+                <div id="public-ip-error" class="hidden text-[10px] font-mono text-rose-400/90 mt-1 break-words"></div>
 
                 <!-- Speed test: on demand only (~20s, uses real bandwidth) -->
                 <div class="border-t border-slate-700/50 mt-3 pt-3">
@@ -921,15 +922,62 @@
             schedulePkgPoll(300);
         }
 
-async function toggleServiceState(service, action) {
+// Lightweight toast notifications (bottom-right, auto-dismiss).
+        function showToast(message, type = 'info', ms = 4500) {
+            let host = document.getElementById('toast-host');
+            if (!host) {
+                host = document.createElement('div');
+                host.id = 'toast-host';
+                host.className = 'fixed bottom-4 right-4 z-50 flex flex-col gap-2 items-end pointer-events-none max-w-[90vw]';
+                document.body.appendChild(host);
+            }
+            const palette = {
+                success: 'border-emerald-500/40 text-emerald-300',
+                error:   'border-rose-500/50 text-rose-300',
+                info:    'border-sky-500/40 text-sky-300',
+            }[type] || 'border-slate-600 text-slate-200';
+            const el = document.createElement('div');
+            el.className = `pointer-events-auto bg-slate-900/95 border ${palette} rounded-lg px-3 py-2 text-xs font-mono shadow-lg backdrop-blur max-w-sm break-words transition-opacity duration-300`;
+            el.textContent = message;   // textContent: error text comes from the server
+            host.appendChild(el);
+            setTimeout(() => { el.style.opacity = '0'; setTimeout(() => el.remove(), 300); }, ms);
+        }
+
+        // Services with an action in flight → label shown on the row. Tracked outside
+        // the DOM because updateServicesList() re-renders the whole list every 4s.
+        const serviceBusy = {};
+        const SERVICE_ACTION_LABELS = {
+            restart: { busy: 'Cycling…',  done: 'cycled' },
+            stop:    { busy: 'Killing…',  done: 'killed' },
+            start:   { busy: 'Booting…',  done: 'booted' },
+        };
+
+        async function toggleServiceState(service, action) {
+            if (serviceBusy[service]) return;
+            const labels = SERVICE_ACTION_LABELS[action] || { busy: 'Working…', done: action };
+            serviceBusy[service] = labels.busy;
+            updateServicesList();
             try {
                 const res = await fetch('/api/control/service', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ service, action })
                 });
-                if (res.ok) updateServicesList();
-            } catch (e) { console.error("Daemon toggle dropped:", e); }
+                let data = {};
+                try { data = await res.json(); } catch (_) {}
+                if (res.ok) {
+                    const state = data.service_status ? ` — now ${data.service_status}` : '';
+                    showToast(`${service} ${labels.done}${state}`, 'success');
+                } else {
+                    showToast(`${service}: ${action} failed — ${data.detail || 'HTTP ' + res.status}`, 'error', 8000);
+                }
+            } catch (e) {
+                showToast(`${service}: ${action} failed — could not reach the dashboard backend`, 'error', 8000);
+                console.error("Daemon toggle dropped:", e);
+            } finally {
+                delete serviceBusy[service];
+                updateServicesList();
+            }
         }
 
         async function dispatchJellyfinCommand(sessionId, command) {
@@ -987,15 +1035,23 @@ async function toggleServiceState(service, action) {
             // by the time this is clickable, the icon is an <svg>, not an <i>.
             const icon = btn.querySelector('svg, i');
 
+            const errEl = document.getElementById('public-ip-error');
+
             btn.disabled = true;
             if (icon) icon.classList.add('animate-spin');
             try {
                 const res = await fetch('/api/network/public-ip');
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
                 const data = await res.json();
                 ipEl.innerText = data.public_ip;
                 checkedEl.innerText = data.checked_at;
+                // Show why the lookup failed (which providers, what error) instead of a bare "Unavailable"
+                errEl.innerText = data.error || '';
+                errEl.classList.toggle('hidden', !data.error);
             } catch (e) {
                 ipEl.innerText = "Error";
+                errEl.innerText = `Could not reach the dashboard backend (${e.message})`;
+                errEl.classList.remove('hidden');
                 console.error("Public IP refresh dropped:", e);
             } finally {
                 btn.disabled = false;
@@ -1369,14 +1425,22 @@ async function toggleServiceState(service, action) {
                     if (status === "active") badgeClass = "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20";
                     else if (status === "failed") badgeClass = "bg-rose-500/10 text-rose-400 border border-rose-500/20 animate-pulse";
 
+                    const busy = serviceBusy[svc];
+                    const btnBase = "bg-slate-800 text-slate-400 px-1.5 py-0.5 border border-slate-700 rounded text-[9px]";
+                    const btnState = busy ? "opacity-40 cursor-not-allowed" : "hover:bg-slate-700 cursor-pointer";
+                    const dis = busy ? "disabled" : "";
+                    const badge = busy
+                        ? `<span class="text-[10px] px-1.5 py-0.5 font-bold uppercase rounded bg-amber-500/10 text-amber-400 border border-amber-500/20 animate-pulse">${busy}</span>`
+                        : `<span class="text-[10px] px-1.5 py-0.5 font-bold uppercase rounded ${badgeClass}">${status}</span>`;
+
                     return `
                         <div class="flex justify-between items-center bg-slate-900/20 px-3 py-1.5 rounded-lg border border-slate-700/40 text-xs font-mono">
                             <span class="text-slate-300 truncate pr-2">${svc}</span>
                             <div class="flex items-center gap-2 shrink-0">
-                                <span class="text-[10px] px-1.5 py-0.5 font-bold uppercase rounded ${badgeClass}">${status}</span>
+                                ${badge}
                                 <div class="flex gap-1">
-                                    <button onclick="toggleServiceState('${svc}', 'restart')" class="bg-slate-800 hover:bg-slate-700 text-slate-400 px-1.5 py-0.5 border border-slate-700 rounded text-[9px] cursor-pointer">Cycle</button>
-                                    <button onclick="toggleServiceState('${svc}', '${status === 'active' ? 'stop' : 'start'}')" class="bg-slate-800 hover:bg-slate-700 text-slate-400 px-1.5 py-0.5 border border-slate-700 rounded text-[9px] cursor-pointer">${status === 'active' ? 'Kill' : 'Boot'}</button>
+                                    <button ${dis} onclick="toggleServiceState('${svc}', 'restart')" class="${btnBase} ${btnState}">Cycle</button>
+                                    <button ${dis} onclick="toggleServiceState('${svc}', '${status === 'active' ? 'stop' : 'start'}')" class="${btnBase} ${btnState}">${status === 'active' ? 'Kill' : 'Boot'}</button>
                                 </div>
                             </div>
                         </div>

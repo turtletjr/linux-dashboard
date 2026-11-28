@@ -966,19 +966,44 @@ async def update_external_requests_map_loop():
 
         await asyncio.sleep(GEOMAP_POLL_INTERVAL)
 
+# Tried in order; the first one that returns a valid IP address wins. A single
+# provider is a single point of failure (rate limits, blocked by DNS filtering,
+# provider outage), which is what used to leave the widget on "Unavailable".
+PUBLIC_IP_PROVIDERS = [
+    "https://api.ipify.org",
+    "https://icanhazip.com",
+    "https://ifconfig.me/ip",
+    "https://checkip.amazonaws.com",
+]
+public_ip_last_error: str = ""
+
 async def fetch_public_ip() -> str:
     """Fetches the current public IP on demand — no longer runs on a timer.
-    Called only when the frontend's Refresh button is clicked."""
-    global public_ip_cache
-    try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
-            res = await client.get("https://api.ipify.org?format=json")
-            if res.status_code == 200:
-                public_ip_cache = res.json().get("ip", "Unknown")
-            else:
-                public_ip_cache = "Unavailable"
-    except Exception:
-        public_ip_cache = "Unavailable"
+    Called only when the frontend's Refresh button is clicked. Tries each
+    provider in PUBLIC_IP_PROVIDERS; on total failure returns "Unavailable" and
+    records why in public_ip_last_error."""
+    global public_ip_cache, public_ip_last_error
+    errors: List[str] = []
+    async with httpx.AsyncClient(timeout=6.0, follow_redirects=True) as client:
+        for url in PUBLIC_IP_PROVIDERS:
+            host = url.split("/")[2]
+            try:
+                res = await client.get(url, headers={"Accept": "text/plain", "User-Agent": "curl/8"})
+                res.raise_for_status()
+                candidate = res.text.strip()
+                ipaddress.ip_address(candidate)   # reject HTML error pages / garbage
+                public_ip_cache = candidate
+                public_ip_last_error = ""
+                return public_ip_cache
+            except httpx.HTTPStatusError as e:
+                errors.append(f"{host}: HTTP {e.response.status_code}")
+            except ValueError:
+                errors.append(f"{host}: unexpected response")
+            except Exception as e:
+                errors.append(f"{host}: {type(e).__name__}{(': ' + str(e)) if str(e) else ''}")
+    public_ip_last_error = "; ".join(errors)
+    print(f"[Public IP] all providers failed — {public_ip_last_error}")
+    public_ip_cache = "Unavailable"
     return public_ip_cache
 
 # --- ON-DEMAND SPEED TEST (Public IP widget) ---
@@ -1769,7 +1794,7 @@ async def get_public_ip():
     """On-demand only — no background polling. Called when the user clicks
     Refresh in the Public IP widget."""
     ip = await fetch_public_ip()
-    return {"public_ip": ip, "checked_at": time.strftime("%H:%M:%S")}
+    return {"public_ip": ip, "checked_at": time.strftime("%H:%M:%S"), "error": public_ip_last_error or None}
 
 @app.get("/api/network/speedtest")
 async def get_speedtest_last():
@@ -1868,17 +1893,47 @@ async def get_services():
     # two separate overlapping timers.
     return {service: service_status_cache.get(service, "inactive") for service in SERVICES_TO_MONITOR}
 
+SERVICE_ACTION_TIMEOUT = 45.0   # seconds; `systemctl restart` blocks until the unit is up (or has failed)
+
 @app.post("/api/control/service")
 async def control_service(payload: ServiceAction):
+    """Runs systemctl and WAITS for it, so the caller gets the real outcome (it
+    used to fire-and-forget and always answer "success"). On success the
+    service's entry in service_status_cache is refreshed immediately instead of
+    waiting for the next telemetry-loop pass, so the UI doesn't show stale state."""
     if payload.action not in ("start", "stop", "restart"):
         raise HTTPException(status_code=400, detail="action must be 'start', 'stop', or 'restart'")
-    if payload.service in SERVICES_TO_MONITOR:
-        try:
-            await asyncio.create_subprocess_exec("sudo", "systemctl", payload.action, payload.service)
-            return {"status": "success"}
-        except Exception as e:
-            raise HTTPException(status_code=500, detail=str(e)) from None
-    raise HTTPException(status_code=404, detail="Service not found")
+    if payload.service not in SERVICES_TO_MONITOR:
+        raise HTTPException(status_code=404, detail="Service not found")
+
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "sudo", "-n", "systemctl", payload.action, payload.service,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Could not run systemctl: {e}") from None
+
+    try:
+        _, err = await asyncio.wait_for(proc.communicate(), timeout=SERVICE_ACTION_TIMEOUT)
+    except asyncio.TimeoutError:
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+        await proc.wait()
+        raise HTTPException(
+            status_code=504,
+            detail=f"systemctl {payload.action} {payload.service} timed out after {int(SERVICE_ACTION_TIMEOUT)}s",
+        ) from None
+
+    # Refresh this service's cached status either way — a failed restart can
+    # still change state (e.g. the unit went down).
+    new_status = await check_service_status(payload.service)
+    service_status_cache[payload.service] = new_status
+
+    if proc.returncode != 0:
+        detail = err.decode(errors="replace").strip() or f"systemctl exited with code {proc.returncode}"
+        raise HTTPException(status_code=500, detail=detail)
+    return {"status": "success", "service": payload.service, "action": payload.action, "service_status": new_status}
 
 @app.get("/api/processes")
 async def get_processes():
