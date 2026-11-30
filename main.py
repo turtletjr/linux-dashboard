@@ -374,16 +374,25 @@ class SubtitleToggleRequest(BaseModel):
 class WindscribeSwitchRequest(BaseModel):
     location: str
 
-@app.get("/")
-async def serve_dashboard_frontend():
-    # index.html is read on every request (as before, edits show up without a restart) and the
+def _render_page(filename: str) -> HTMLResponse:
+    # Pages are read on every request (so edits show up without a restart) and the
     # {{DASHBOARD_NAME}} placeholders are filled in, HTML-escaped.
-    for html_path in (os.path.join(os.path.dirname(__file__), "index.html"), "index.html"):
+    for html_path in (os.path.join(os.path.dirname(__file__), filename), filename):
         if os.path.exists(html_path):
             with open(html_path, encoding="utf-8") as f:
                 page = f.read().replace("{{DASHBOARD_NAME}}", html.escape(DASHBOARD_NAME))
             return HTMLResponse(page)
-    raise HTTPException(status_code=404, detail="index.html file not found.")
+    raise HTTPException(status_code=404, detail=f"{filename} file not found.")
+
+@app.get("/")
+async def serve_dashboard_frontend():
+    return _render_page("index.html")
+
+# The Media page (Jellyfin, TV remote, Sonarr/Radarr/Seerr, downloads, media integrity).
+@app.get("/media")
+@app.get("/media.html")
+async def serve_media_frontend():
+    return _render_page("media.html")
 
 # --- LIVE SYSTEM UTILITIES ---
 

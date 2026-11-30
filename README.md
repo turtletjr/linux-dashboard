@@ -33,8 +33,10 @@ common homelab services.
 
 ## What it does
 
-The dashboard is one page: a health banner (it appears only when Sonarr, Radarr,
-Prowlarr or Seerr report a problem), three columns, and a full-width Media section underneath.
+The dashboard is two pages. The main page (`/`) has a health banner (it appears
+only when Sonarr, Radarr, Prowlarr or Seerr report a problem) and three columns of
+system widgets. Everything media-related lives on its own **Media** page (`/media`),
+linked from the header.
 
 - **Left (system)** — hardware power controls, OS package updates, and system
   hardware: per-core CPU + RAM +
@@ -47,17 +49,17 @@ Prowlarr or Seerr report a problem), three columns, and a full-width Media secti
   uninterruptible (`D`) state, and a live list of monitored systemd services.
 - **Right (network)** — Pi-hole stats/controls, Pi-hole's own update checker,
   public IP (with an on-demand speed test), WireGuard + Tailscale tunnel status.
-- **Media** (three columns across the full width) — active Jellyfin streams
+- **Media page** (`/media`, three columns) — active Jellyfin streams
   with playback controls, a virtual remote for a Google TV / Android TV, Open
   on TV; Add Media (search and add a show to Sonarr or a movie to Radarr),
   Seerr's media requests with approve / decline, and Sonarr's upcoming episodes;
   qBittorrent transfer stats and the Sonarr + Radarr download queue with live
   qBittorrent progress; and the media integrity checker, which scans the media library for
   blank, truncated or corrupt video files on demand. The **Media** button in
-  the header jumps straight to this section (desktop only — on a phone these
-  widgets are already near the top).
+  the main page's header opens it, and **Dashboard** on the Media page goes back.
+  The health banner is shown on both pages.
 
-On a phone the columns and the Media section dissolve into one list, with the
+On a phone the columns on each page dissolve into one list, with the
 most-used widgets first. Every widget can be minimized.
 
 Everything refreshes itself every 2–10 seconds depending on the widget — no
@@ -66,15 +68,19 @@ manual refresh needed.
 ## Architecture
 
 ```
-main.py       FastAPI backend. Serves index.html and a set of JSON/websocket
+main.py       FastAPI backend. Serves index.html, media.html and a set of JSON/websocket
               endpoints. Background asyncio tasks poll /proc, systemd, and
               a few third-party APIs on a loop and cache the results, so
               frontend polling is always answered from cache (fast, and
               doesn't hammer /proc or external services every request).
 
-index.html    Single-file frontend. Tailwind CSS via CDN, Chart.js for the
-              two history charts, vanilla JS (no build step) for polling
-              and DOM updates.
+index.html    Main page: system, network and Pi-hole widgets. Single-file
+              frontend. Tailwind CSS via CDN, Chart.js for the two history
+              charts, vanilla JS (no build step) for polling and DOM updates.
+
+media.html    Media page (served at /media): Jellyfin, TV remote, Sonarr /
+              Radarr / Seerr, downloads and the media integrity checker.
+              Also a single file, same stack and styling as index.html.
 ```
 
 Most system metrics (CPU%, RAM%, disk I/O, network throughput) are read
