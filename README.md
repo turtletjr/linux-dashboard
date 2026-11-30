@@ -1,4 +1,4 @@
-# GreenPlanet Dashboard
+# Linux Server Dashboard
 
 A self-hosted homelab dashboard for a single Linux server. FastAPI backend,
 a single-page dark-themed frontend (Tailwind + Chart.js), live system
@@ -33,21 +33,34 @@ common homelab services.
 
 ## What it does
 
-The dashboard is one page, split into three columns:
+The dashboard is two pages. The main page (`/`) has a health banner (it appears
+only when Sonarr, Radarr, Prowlarr or Seerr report a problem) and three columns of
+system widgets. Everything media-related lives on its own **Media** page (`/media`),
+linked from the header.
 
-- **Left** — hardware power controls, OS package updates, a live list of
-  monitored systemd services, Pi-hole stats/controls, Pi-hole's own
-  update checker.
-- **Center** — CPU/RAM history chart, network + disk I/O history chart,
-  per-core CPU + RAM + per-drive usage (used/free/total, whole-disk size,
-  SMART health/temperature/life remaining, an Unmount button for
-  non-system drives, and a Mount All button that mounts anything in
-  `/etc/fstab` that isn't mounted yet), and a process
-  monitor that flags processes hogging CPU or stuck in an uninterruptible
-  (`D`) state, plus a media integrity checker that scans the media library
-  for blank, truncated or corrupt video files on demand.
-- **Right** — active Jellyfin streams with playback controls, public IP,
-  WireGuard + Tailscale tunnel status, qBittorrent transfer stats.
+- **Left (system)** — hardware power controls, OS package updates, and system
+  hardware: per-core CPU + RAM +
+  per-drive usage (used/free/total, whole-disk size, SMART
+  health/temperature/life remaining, an Unmount button for non-system drives,
+  and a Mount All button that mounts anything in `/etc/fstab` that isn't
+  mounted yet).
+- **Center** — CPU/RAM history chart, network + disk I/O history chart, a
+  process monitor that flags processes hogging CPU or stuck in an
+  uninterruptible (`D`) state, and a live list of monitored systemd services.
+- **Right (network)** — Pi-hole stats/controls, Pi-hole's own update checker,
+  public IP (with an on-demand speed test), WireGuard + Tailscale tunnel status.
+- **Media page** (`/media`, three columns) — active Jellyfin streams
+  with playback controls, a virtual remote for a Google TV / Android TV, Open
+  on TV; Add Media (search and add a show to Sonarr or a movie to Radarr),
+  Seerr's media requests with approve / decline, and Sonarr's upcoming episodes;
+  qBittorrent transfer stats and the Sonarr + Radarr download queue with live
+  qBittorrent progress; and the media integrity checker, which scans the media library for
+  blank, truncated or corrupt video files on demand. The **Media** button in
+  the main page's header opens it, and **Dashboard** on the Media page goes back.
+  The health banner is shown on both pages.
+
+On a phone the columns on each page dissolve into one list, with the
+most-used widgets first. Every widget can be minimized.
 
 Everything refreshes itself every 2–10 seconds depending on the widget — no
 manual refresh needed.
@@ -55,15 +68,19 @@ manual refresh needed.
 ## Architecture
 
 ```
-main.py       FastAPI backend. Serves index.html and a set of JSON/websocket
+main.py       FastAPI backend. Serves index.html, media.html and a set of JSON/websocket
               endpoints. Background asyncio tasks poll /proc, systemd, and
               a few third-party APIs on a loop and cache the results, so
               frontend polling is always answered from cache (fast, and
               doesn't hammer /proc or external services every request).
 
-index.html    Single-file frontend. Tailwind CSS via CDN, Chart.js for the
-              two history charts, vanilla JS (no build step) for polling
-              and DOM updates.
+index.html    Main page: system, network and Pi-hole widgets. Single-file
+              frontend. Tailwind CSS via CDN, Chart.js for the two history
+              charts, vanilla JS (no build step) for polling and DOM updates.
+
+media.html    Media page (served at /media): Jellyfin, TV remote, Sonarr /
+              Radarr / Seerr, downloads and the media integrity checker.
+              Also a single file, same stack and styling as index.html.
 ```
 
 Most system metrics (CPU%, RAM%, disk I/O, network throughput) are read
@@ -87,9 +104,12 @@ using credentials from `.env`.
   - `ffprobe`/`ffmpeg` for the Media Integrity widget's *probe* and *full* modes
     (Jellyfin's bundled copy in `/usr/lib/jellyfin-ffmpeg` is found automatically)
   - WireGuard (`wg-quick@<tunnel>.service`) and/or Tailscale running
+  - One or more Google TVs / Android TVs, on the same LAN or reachable over Tailscale, for the
+    TV Remote widget (add and pair them from the widget, see [Components](#components))
   - The `windscribe-switch` script at `/usr/local/bin/windscribe-switch`,
-    with its `/etc/wireguard/locations/*.env` files already set up — this
-    script is not included in this repo, see [Components](#components)
+    with Windscribe WireGuard `.conf` files (or legacy `<name>.env` files)
+    in `/etc/wireguard/locations/` — the script is included in this repo as
+    `windscribe-switch`, see [Components](#components)
 
 ## Installation
 
@@ -117,7 +137,12 @@ sudo nano /etc/sudoers.d/dashboard # replace <YOUR_USERNAME> with your actual us
 sudo chmod 440 /etc/sudoers.d/dashboard
 sudo visudo -c                     # validates syntax — fix anything it flags
 
-# 6. Run it
+# 6. Install the Windscribe location switcher (skip if you don't use Windscribe)
+sudo install -m 755 -o root -g root windscribe-switch /usr/local/bin/windscribe-switch
+                                    # then drop Windscribe .conf files into
+                                    # /etc/wireguard/locations/ (chmod 600)
+
+# 7. Run it
 uvicorn main:app --host 0.0.0.0 --port 8000
 ```
 
@@ -136,6 +161,7 @@ the real `.env`, it's already covered by `.gitignore`).
 
 | Variable | Default | Required for |
 |---|---|---|
+| `DASHBOARD_NAME` | `Server` | Optional — the name in the page title and heading (`GreenPlanet` shows as "GreenPlanet Dashboard"), and the name the TV Remote shows on the TV when pairing |
 | `DASHBOARD_USERNAME` | *(empty)* | Logging into the dashboard at all — see [Security](#security) |
 | `DASHBOARD_PASSWORD` | *(empty)* | same |
 | `JELLYFIN_URL` | `http://192.168.1.10:8096` | Active Streams widget, subtitle toggle |
@@ -145,9 +171,23 @@ the real `.env`, it's already covered by `.gitignore`).
 | `QBITTORRENT_URL` | `http://192.168.1.10:8080` | BitTorrent Engine widget |
 | `QBITTORRENT_USERNAME` | `admin` | same |
 | `QBITTORRENT_PASSWORD` | *(empty)* | same — enable the WebUI in qBittorrent's settings first |
+| `SONARR_URL` | `http://192.168.1.10:8989` | Add Media (Shows), Download Queue and Upcoming Episodes (optional — without a key they just say Sonarr isn't configured) |
+| `SONARR_API_KEY` | *(empty)* | same — Sonarr → Settings → General → API Key |
+| `RADARR_URL` | `http://192.168.1.10:7878` | Add Media (Movies) and Download Queue (optional — without a key Radarr is skipped) |
+| `RADARR_API_KEY` | *(empty)* | same — Radarr → Settings → General → API Key |
+| `SEERR_URL` | `http://192.168.1.10:5055` | Media Requests widget (optional) |
+| `SEERR_API_KEY` | *(empty)* | same — Seerr → Settings → General → API Key (an admin key, so it can approve and decline) |
+| `PROWLARR_URL` | `http://192.168.1.10:9696` | Health banner (optional) |
+| `PROWLARR_API_KEY` | *(empty)* | same — Prowlarr → Settings → General → API Key |
 | `MEDIA_LIBRARY` | `/mnt/Media` | Media Integrity widget — folder to scan |
 | `MEDIA_REPORT` | `~/bad_media_files.txt` | same — where the report is written (must be outside the library) |
 | `MEDIA_CHECK_SCRIPT` | `check_media_headers.sh` next to `main.py` | same |
+| `TV_IP` | *(empty)* | TV Remote widget — optional. Only used once, to create the first TV when no saved TV list exists yet; after that TVs are managed in the widget |
+| `TV_CERT_DIR` | `~/.config/dashboard-tv` | same — where the pairing certificate and the saved TV list (`tvs.json`) are stored (outside the repo) |
+| `TV_ADB` | `1` | TV Remote — set `0` to never use ADB for launching apps |
+| `TV_ADB_PORT` | `5555` | same — the TV's network-debugging port |
+| `TV_JELLYFIN_CLIENT` | `Wholphin` | Open on TV — matched (case-insensitively) against the client/device name of the TV's Jellyfin session, to find which Jellyfin user the TV app is signed in as |
+| `TV_JELLYFIN_USER_ID` | *(empty)* | same — set the TV app's Jellyfin user id directly instead of looking it up (needed only if several users exist and the app has never been opened) |
 
 Missing `DASHBOARD_USERNAME`/`DASHBOARD_PASSWORD` is treated differently: the
 app fails closed and returns a `500` on every request until both are set,
@@ -214,9 +254,16 @@ sudo journalctl -u dashboard -n 200 | grep -i "Config Warning"   # should be emp
 | Pi-hole Updates | `pihole -v` (parsed) + `pihole -up` | |
 | Active Streams (Jellyfin) | Jellyfin `/Sessions` API | Play/pause, stop, toggle English subtitles. Poster art is proxied through the dashboard (`/api/jellyfin/poster/<id>`, using `JELLYFIN_URL`), so your browser only needs to reach the dashboard, not Jellyfin directly. |
 | Tunnel Routing Topology | `wg show <tunnel> dump`, `tailscale status --json` | |
-| Windscribe Location Switcher | `windscribe-switch` — a bash script at `/usr/local/bin/windscribe-switch` (not part of this repo) | Switches between pre-configured Windscribe WireGuard locations, with handshake verification and automatic revert if the new location fails to connect. This app only shells out to it — see the script's own header comment for the expected `/etc/wireguard/locations/*.env` layout. |
+| Windscribe Location Switcher | `windscribe-switch` — a bash script included in this repo, installed to `/usr/local/bin/windscribe-switch` | Switches between pre-configured Windscribe WireGuard locations, with handshake verification and automatic revert if the new location fails to connect. This app only shells out to it — to add a location, drop the `.conf` file you download from Windscribe into `/etc/wireguard/locations/` — no reformatting. The name shown in the dropdown comes from the filename (`Windscribe-Boston-Harvard-WG.conf` → `Boston-Harvard`). Legacy `<name>.env` files still work. See the script's own header comment for details. |
 | Media Integrity | `check_media_headers.sh` (in this repo) via `POST /api/media/check`, `POST /api/media/cancel`, `GET /api/media/status` | Read-only scan for blank, truncated or corrupt video files. Three modes: *header* (first bytes only, fast), *probe* (`ffprobe` reads every packet — reads the whole drive) and *full* (`ffmpeg` decodes everything — very slow on a Pi). Runs as one background job at a time, at low CPU/disk priority, with a progress bar and a Cancel button. Results come from the script's report file and survive a dashboard restart; **Re-check listed** re-tests only the files from the last report. Refuses to run when the library isn't mounted, so an unmounted drive can't produce a false "clean". It never modifies, moves or deletes media. |
 | BitTorrent Engine | qBittorrent WebUI API (`/api/v2/...`) | Session-cookie auth, cached and re-authenticated on expiry |
+| Add Media | Sonarr API (`GET /api/sonarr/lookup`, `/options`, `/poster`, `POST /api/sonarr/add`) and Radarr API (`GET /api/radarr/lookup`, `/options`, `/poster`, `POST /api/radarr/add`) | A **Shows / Movies** switch at the top. Search by name (or `tvdb:<id>` / `imdb:<id>` for shows, `tmdb:<id>` / `imdb:<id>` for movies) and press **Add**. The root folder and quality profile are the app's own (each app's choices, the monitor option and *Search right away* are remembered in the browser). The dashboard looks the title up again by id on the server and sends the app its own lookup object with your choices filled in, and it refuses a root folder or quality profile the app doesn't list. Titles already in the library show *In Sonarr* / *In Radarr* instead of a button. Movies are added with minimum availability *Released*, so nothing in cinemas gets grabbed as a cam copy. Posters come through the dashboard, so the browser needs no route to either app and the API keys never leave the server. Tested against the Sonarr v4 API; for v3 it also sends the language profile Sonarr v3 requires. |
+| Media Requests | Seerr API (`GET /api/seerr/requests`, `POST /api/seerr/request/<id>` with `{"action": "approve" \| "decline"}`, `GET /api/seerr/poster`) | Pending requests with **Approve** and **Decline** buttons (both ask for confirmation; approving makes Seerr send the request on to Radarr/Sonarr), a count line, and the eight most recently handled requests with their state (*Approved*, *Processing*, *Available*, *Declined*…). Seerr's requests carry only a TMDB id, so titles and posters are looked up once and remembered. Refreshed every 15 s, and only while the widget is open. Needs an admin API key. |
+| Download Queue | Sonarr and Radarr `GET /api/v3/queue` joined to qBittorrent `torrents/info` (`GET /api/queue`) | One row per download from either app, tagged *TV* or *Movie* (a season pack's episodes are folded into one row such as `S02E01-E08`), with progress, speed, ETA, seeds/peers and state from qBittorrent. The apps' `downloadId` is the torrent hash, which is how the two are matched (one qBittorrent lookup covers both apps). Once a torrent finishes, the row shows what the app is doing with it instead (*Import pending*, *Import blocked*, …), and anything the app is warning about is outlined in amber with its message. A badge shows whether the Windscribe tunnel is up. If one app can't be reached the other's queue still shows, with a note; if qBittorrent can't be reached the rows fall back to the apps' own numbers. The apps are only polled while a browser has the page open and the widget isn't minimized (one snapshot shared for ~4 s however many tabs are open). Read-only. |
+| Upcoming Episodes | Sonarr `GET /api/v3/calendar` (`GET /api/sonarr/calendar?days=7`) | Monitored episodes from yesterday through the next 7 days, grouped by day in the browser's time zone. Each shows whether it is already downloaded, or aired but not downloaded yet. Refreshed every 5 minutes (and only while the widget is open). |
+| Health banner | Sonarr and Radarr `GET /api/v3/health`, Prowlarr `GET /api/v1/health`, Seerr `GET /api/v1/request/count` (`GET /api/arr/health`) | A strip above the widgets, hidden while all is well. It lists the warnings and errors from each app's own System → Status page (with its *details* link), tells you when Sonarr, Radarr, Prowlarr or Seerr can't be reached or reject the API key (Seerr has no health list of its own, so it is only checked for being up with a working key), and warns when the Windscribe tunnel is down while qBittorrent has active torrents. Plain notices (such as "an update is available") are left out. An app with no API key set is skipped without complaint. Checked every 30 s; the tunnel check uses the dashboard's own live status. |
+| Open on TV | Jellyfin API (`GET /api/tv/library`, `POST /api/tv/open`) + ADB | Browse the latest additions or search movies and shows, then press **Open** on a title: the dashboard sends the TV a `wholphin://play?serverId=…&userId=…&itemId=…` link over ADB, which opens that movie's or show's page in Wholphin (starting the app if needed). Playback is then started on the TV, or with the TV Remote widget's OK button. This deliberately stops at the title's page: Wholphin 1.1.1 advertises no remote play commands to Jellyfin (so Jellyfin's "play on device" does nothing), and its link support is experimental. Needs ADB set up as described under TV Remote. It opens the title on the TV selected in the TV Remote widget, using the Jellyfin user from that TV's own Jellyfin session (matched by the TV's address, so TVs signed in as different users stay apart); a TV's user can also be pinned by setting `jellyfin_user_id` in `tvs.json` (or through `PATCH /api/tv/<id>`). Only movies, shows and episodes can be opened; the item id is checked against Jellyfin first, and every id that goes into the link is validated as hex. |
+| TV Remote | Android TV Remote protocol v2 (port 6466) via `androidtvremote2` — `GET /api/tv/status`, `POST /api/tv/key`, `POST /api/tv/app`, plus `POST /api/tv/discover`, `POST /api/tv`, `PATCH`/`DELETE /api/tv/<id>` and `POST /api/tv/<id>/pair/start` and `/pair/finish` to manage TVs | D-pad, back/home/menu/power, volume, media keys and an app launcher, for **any number of TVs**. A dropdown at the top picks the TV (the choice is remembered in the browser and shared with Open on TV). The search button runs **Find TVs**: it looks on this machine's LAN(s) and over Tailscale (online peers plus the subnets they advertise; `pip install zeroconf` adds mDNS discovery), and each result has an **Add** button, or add one by IP. A TV that isn't paired shows a pairing panel: press *Start pairing*, type the code the TV displays, done. The TV list is saved in `~/.config/dashboard-tv/tvs.json` (one pairing certificate serves every TV); the pencil renames a TV and the bin removes it. Each TV keeps one long-lived connection that reconnects by itself. `python tools/find_tvs.py` runs the same search from a terminal (it also shows which TVs are paired and have ADB open), and `python tools/tv_remote_test.py pair --host <ip>` still pairs from a terminal. The launcher buttons (Wholphin, YouTube TV, Apple TV by default) show a logo when you put one in `static/tv-icons/<app id>.svg` (or `.png`/`.webp`/`.jpg`); see the README there. Only key names in `TV_KEYS` and apps in `TV_APPS` (both in `main.py`) are accepted, so the API can't forward arbitrary commands to the TV. The widget shows the foreground app's package name, which is the easiest way to find the right ID for `TV_APPS`. **App launching uses ADB** when `adb` is installed (`sudo apt install adb`): enable Developer options → USB/network debugging on each TV, run `adb connect <tv-ip>:5555` once per TV as the service's user and accept the prompt (tick *Always allow*). Without ADB it falls back to deep links, which many TVs reject, and apps with no `link` in `TV_APPS` (such as Wholphin) can't be launched at all. |
 
 ## Security
 
@@ -326,6 +373,18 @@ The script's own handshake wait plus a possible auto-revert can take close
 to 30 seconds in the worst case. If it's consistently timing out, check
 `sudo windscribe-switch status` directly on the server — the tunnel may be
 stuck mid-transition and need a manual `sudo windscribe-switch down`.
+
+**TV Remote badge says Offline, or "Not paired"**
+Check the TV's address in the TV Remote widget's list and that it is reachable from the server (`nc -zv <tv-ip> 6466`). "Not paired" means this machine hasn't been paired with that TV yet: use the pairing panel in the widget (*Start pairing*, then type the code the TV shows). The pairing certificate is per-user, in `~/.config/dashboard-tv`, so pair as the same user the service runs as. A TV that is fully off or asleep shows Offline until it wakes, and Find TVs only sees TVs that are fully on. If Find TVs finds nothing on a machine with a VPN up, run `python tools/find_tvs.py --subnet <your-lan>/24` to see what it can reach.
+
+**An app button does nothing, or opens the wrong app**
+With ADB set up, the widget shows the reason ("ADB not authorized", "That app is not installed on the TV"). Without it the dashboard can only ask the TV to open a deep link, and the TV's rejection shows up only in `journalctl -u dashboard` — the widget then says the request was "sent", not "launching". Install `adb` and authorize the Pi, and check the package name by opening the app on the TV and reading the widget's "Foreground:" line.
+
+**Open on TV: "The TV app didn't accept the link"**
+Wholphin has to be installed and recent enough to understand `wholphin://` links (the feature is experimental upstream). Test by hand from the Pi: `adb shell "am start -a android.intent.action.VIEW -d 'wholphin://play?serverId=<id>&userId=<id>&itemId=<id>'"` — the ids are shown in Jellyfin's `/Sessions` output. "Unable to resolve Intent" means the installed version doesn't register the link.
+
+**Open on TV: the app opens but not on the title**
+Check that the server and user ids are right: the dashboard gets the user from the TV app's Jellyfin session, so set `TV_JELLYFIN_USER_ID` if the TV is signed in as a different user than the one it finds.
 
 ## License
 

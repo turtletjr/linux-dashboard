@@ -1,0 +1,1607 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>{{DASHBOARD_NAME}} Media</title>
+    <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.3.3/dist/index.global.js"></script>
+    <script src="https://unpkg.com/lucide@1.47.0/dist/umd/lucide.min.js"></script>
+
+    <style>
+      /* Custom Widget Card Styling to replace Gridstack styles */
+      .widget-card {
+        background-color: rgb(30, 41, 59); /* bg-slate-800 */
+        border: 1px solid rgb(51, 65, 85); /* border-slate-700 */
+        border-radius: 0.75rem; /* rounded-xl */
+        padding: 1.25rem; /* p-5 */
+        box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06);
+        display: flex;
+        flex-direction: column;
+        overflow: auto;
+        min-width: 0;
+      }
+
+      /* --- Minimizable widgets --- */
+      /* JS wraps everything under a card's heading in .widget-body so it can be hidden as one unit. */
+      .widget-body { display: flex; flex-direction: column; flex: 1 1 auto; min-height: 0; }
+      .widget-card.is-collapsed .widget-body { display: none; }
+      .widget-card.is-collapsed { min-height: 0 !important; padding-top: 0.75rem; padding-bottom: 0.75rem; }
+      .widget-card.is-collapsed > :first-child { margin-bottom: 0 !important; }
+      .widget-head { cursor: pointer; user-select: none; -webkit-tap-highlight-color: transparent; }
+      .widget-toggle {
+        display: inline-flex; align-items: center; justify-content: center;
+        width: 1.5rem; height: 1.5rem; flex-shrink: 0; border-radius: 0.375rem;
+        color: rgb(148, 163, 184); transition: color .15s, background-color .15s;
+      }
+      .widget-head:hover .widget-toggle { color: rgb(226, 232, 240); background-color: rgba(51, 65, 85, 0.6); }
+      .widget-toggle svg { width: 1rem; height: 1rem; transition: transform .2s ease; }
+      .widget-card.is-collapsed .widget-toggle svg { transform: rotate(-90deg); }
+
+      /* --- TV remote buttons --- */
+      .tv-btn {
+        display: flex; align-items: center; justify-content: center; gap: 0.25rem;
+        min-height: 2.75rem; border-radius: 0.75rem;
+        background-color: rgba(15, 23, 42, 0.6); border: 1px solid rgb(51, 65, 85);
+        color: rgb(226, 232, 240); font-size: 0.75rem; font-weight: 600; cursor: pointer;
+        touch-action: manipulation; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none;
+        transition: background-color .1s, border-color .1s, transform .05s;
+      }
+      .tv-btn:hover { background-color: rgba(51, 65, 85, 0.6); border-color: rgb(100, 116, 139); }
+      .tv-btn:active { transform: scale(0.95); background-color: rgba(16, 185, 129, 0.2); border-color: rgb(16, 185, 129); }
+      .tv-btn.hidden { display: none; }   /* .tv-btn's display:flex would otherwise beat Tailwind's hidden */
+      .tv-btn svg { width: 1.1rem; height: 1.1rem; pointer-events: none; }
+      .tv-btn img { height: 1.1rem; width: auto; max-width: 1.6rem; object-fit: contain; pointer-events: none; }
+      .tv-btn-ok { background-color: rgba(16, 185, 129, 0.12); border-color: rgba(16, 185, 129, 0.4); color: rgb(110, 231, 183); }
+      .tv-btn-power { color: rgb(251, 113, 133); }
+      .tv-btn-power:hover { background-color: rgba(225, 29, 72, 0.2); border-color: rgb(244, 63, 94); }
+
+      /* --- Mobile / narrow screens (below Tailwind's lg breakpoint) --- */
+      @media (max-width: 1023px) {
+        /* Columns dissolve into one list; --m-order (set by JS) puts the most-used widgets first. */
+        .widget-card { order: var(--m-order, 50); padding: 1rem; }
+        /* Bump the tiny desktop text sizes so they stay readable on a phone. */
+        [class*="text-[8px]"], [class*="text-[9px]"] { font-size: 11px !important; }
+        [class*="text-[10px]"] { font-size: 12px !important; }
+        [class*="text-[11px]"] { font-size: 13px !important; }
+        /* Finger-sized tap targets. */
+        .widget-card button, .widget-card select { min-height: 2.5rem; }
+        .widget-card .widget-toggle { min-height: 0; width: 2rem; height: 2rem; }
+        #jellyfin-activity-container { max-height: none !important; }
+      }
+    </style>
+</head>
+<body class="bg-slate-900 text-slate-100 font-sans min-h-screen p-3 sm:p-6 overflow-x-hidden">
+
+    <div class="max-w-[90rem] mx-auto">
+
+        <header class="mb-4 sm:mb-8 border-b border-slate-700 pb-4 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 sm:gap-4">
+            <h1 class="text-xl sm:text-2xl font-bold tracking-tight text-emerald-400 flex items-center gap-3 shrink-0">
+                <i data-lucide="clapperboard" class="w-6 h-6 sm:w-7 sm:h-7"></i> {{DASHBOARD_NAME}} Media
+            </h1>
+
+            <div class="flex flex-wrap gap-2.5 items-center w-full sm:w-auto sm:justify-end text-xs font-mono">
+                <a href="/" class="bg-slate-800 hover:bg-slate-700 px-3 py-1.5 rounded-lg border border-slate-700 text-slate-300 hover:text-white flex items-center gap-2 transition-colors" title="Back to the main dashboard">
+                    <i data-lucide="arrow-left" class="w-3.5 h-3.5"></i> Dashboard
+                </a>
+                <button id="collapse-all-btn" type="button" class="bg-slate-800 hover:bg-slate-700 px-3 py-1.5 rounded-lg border border-slate-700 text-slate-300 hover:text-white cursor-pointer flex items-center gap-2 transition-colors" title="Collapse or expand every widget">
+                    <i data-lucide="chevrons-down-up" class="w-3.5 h-3.5"></i> <span id="collapse-all-label">Collapse all</span>
+                </button>
+            </div>
+        </header>
+        <!-- Health banner: Sonarr / Radarr / Prowlarr / Seerr health checks; stays hidden while everything is fine -->
+        <div id="health-banner" class="hidden mb-4 sm:mb-6 rounded-xl border px-4 py-3 text-xs font-mono space-y-1.5" role="status"></div>
+
+        <!-- Three columns on desktop. On a phone the column wrappers dissolve ("contents") so the widgets
+             stay siblings in this grid and the mobile ordering (--m-order) still applies. -->
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-4 lg:gap-6 lg:items-start mb-6">
+            <!-- Media column: watching -->
+            <div class="contents lg:flex lg:flex-col lg:gap-6">
+            <!-- Active Streams (Jellyfin) Widget -->
+            <div class="widget-card justify-between min-h-[160px]">
+                <div class="flex items-center justify-between mb-3">
+                    <h2 class="text-sm font-semibold tracking-wide text-slate-400 uppercase flex items-center gap-2">
+                        <i data-lucide="play-circle" class="w-4 h-4 text-purple-400"></i> Active Streams
+                    </h2>
+                </div>
+                <div id="jellyfin-activity-container" class="space-y-2 flex-1 overflow-y-auto max-h-[110px] pr-1"></div>
+                <div class="text-[10px] font-mono text-slate-500 text-right mt-2 border-t border-slate-700/40 pt-1">Server engine: <span id="jf-version">v--</span></div>
+            </div>
+
+            <!-- TV Remote Widget -->
+            <div class="widget-card">
+                <h2 class="text-sm font-semibold tracking-wide text-slate-400 uppercase mb-3 flex items-center gap-2">
+                    <i data-lucide="tv" class="w-4 h-4 text-purple-400"></i> TV Remote
+                    <span id="tv-status-badge" class="ml-auto text-[10px] px-2 py-0.5 font-sans font-semibold rounded normal-case bg-slate-700 text-slate-400">Offline</span>
+                </h2>
+                <div class="space-y-3">
+                    <div class="space-y-2">
+                        <div class="flex items-center gap-2">
+                            <select id="tv-select" aria-label="Which TV"
+                                    class="min-w-0 flex-1 rounded-lg bg-slate-900/60 border border-slate-700 px-2 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"></select>
+                            <button id="tv-find-btn" type="button" class="tv-btn px-2 shrink-0" style="min-height:2rem" title="Find or add TVs" data-tv-find><i data-lucide="search"></i></button>
+                            <button id="tv-rename-btn" type="button" class="tv-btn px-2 shrink-0" style="min-height:2rem" title="Rename this TV" data-tv-rename><i data-lucide="pencil"></i></button>
+                            <button id="tv-remove-btn" type="button" class="tv-btn px-2 shrink-0" style="min-height:2rem" title="Remove this TV" data-tv-remove><i data-lucide="trash-2"></i></button>
+                        </div>
+                        <div id="tv-pair-panel" class="hidden rounded-lg bg-amber-500/5 border border-amber-500/20 p-2 space-y-2">
+                            <div id="tv-pair-text" class="text-[11px] text-amber-300"></div>
+                            <div id="tv-pair-start-row" class="hidden">
+                                <button type="button" class="tv-btn px-3 w-full" style="min-height:2rem" data-tv-pair-start>Start pairing</button>
+                            </div>
+                            <div id="tv-pair-code-row" class="hidden">
+                                <div class="flex items-center gap-2">
+                                    <input id="tv-pair-code" type="text" maxlength="6" autocomplete="off" autocapitalize="characters" spellcheck="false"
+                                           placeholder="Code on the TV" aria-label="Pairing code shown on the TV"
+                                           class="min-w-0 flex-1 rounded-lg bg-slate-900/60 border border-slate-700 px-2 py-1.5 text-sm font-mono uppercase text-slate-200 placeholder-slate-500 focus:outline-none focus:border-emerald-500">
+                                    <button type="button" class="tv-btn px-3 shrink-0" style="min-height:2rem" data-tv-pair-finish>Pair</button>
+                                </div>
+                            </div>
+                        </div>
+                        <div id="tv-find-panel" class="hidden rounded-lg bg-slate-900/40 border border-slate-700/50 p-2 space-y-2">
+                            <div class="flex items-center gap-2">
+                                <div class="text-[10px] font-mono uppercase tracking-wide text-slate-500 flex-1">Find TVs</div>
+                                <button type="button" class="tv-btn px-2" style="min-height:1.5rem" data-tv-find>Search again</button>
+                                <button type="button" class="tv-btn px-2" style="min-height:1.5rem" data-tv-find-close title="Close">&times;</button>
+                            </div>
+                            <div id="tv-find-status" class="text-[11px] font-mono text-slate-400"></div>
+                            <div id="tv-find-list" class="space-y-2 max-h-56 overflow-y-auto pr-1"></div>
+                            <div class="flex items-center gap-2 border-t border-slate-700/40 pt-2">
+                                <input id="tv-add-ip" type="text" inputmode="decimal" autocomplete="off" placeholder="Or enter an IP address" aria-label="TV IP address"
+                                       class="min-w-0 flex-1 rounded-lg bg-slate-900/60 border border-slate-700 px-2 py-1.5 text-sm font-mono text-slate-200 placeholder-slate-500 focus:outline-none focus:border-emerald-500">
+                                <button type="button" class="tv-btn px-3 shrink-0" style="min-height:2rem" data-tv-add-manual>Add</button>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="grid grid-cols-4 gap-2">
+                        <button type="button" class="tv-btn" data-tv-key="BACK" title="Back">Back</button>
+                        <button type="button" class="tv-btn" data-tv-key="HOME" title="Home">Home</button>
+                        <button type="button" class="tv-btn" data-tv-key="MENU" title="Menu">Menu</button>
+                        <button type="button" class="tv-btn tv-btn-power" data-tv-key="POWER" title="Power (on / standby)"><i data-lucide="power"></i></button>
+                    </div>
+                    <div class="grid grid-cols-3 gap-2 max-w-[14rem] mx-auto">
+                        <span></span>
+                        <button type="button" class="tv-btn" data-tv-key="DPAD_UP" title="Up"><i data-lucide="chevron-up"></i></button>
+                        <span></span>
+                        <button type="button" class="tv-btn" data-tv-key="DPAD_LEFT" title="Left"><i data-lucide="chevron-left"></i></button>
+                        <button type="button" class="tv-btn tv-btn-ok" data-tv-key="DPAD_CENTER" title="Select">OK</button>
+                        <button type="button" class="tv-btn" data-tv-key="DPAD_RIGHT" title="Right"><i data-lucide="chevron-right"></i></button>
+                        <span></span>
+                        <button type="button" class="tv-btn" data-tv-key="DPAD_DOWN" title="Down"><i data-lucide="chevron-down"></i></button>
+                        <span></span>
+                    </div>
+                    <div class="grid grid-cols-3 gap-2">
+                        <button type="button" class="tv-btn" data-tv-key="VOLUME_DOWN" title="Volume down">Vol &minus;</button>
+                        <button type="button" class="tv-btn" data-tv-key="MUTE" title="Mute">Mute</button>
+                        <button type="button" class="tv-btn" data-tv-key="VOLUME_UP" title="Volume up">Vol +</button>
+                    </div>
+                    <div class="grid grid-cols-5 gap-2">
+                        <button type="button" class="tv-btn" data-tv-key="MEDIA_PREVIOUS" title="Previous"><i data-lucide="skip-back"></i></button>
+                        <button type="button" class="tv-btn" data-tv-key="MEDIA_REWIND" title="Rewind"><i data-lucide="rewind"></i></button>
+                        <button type="button" class="tv-btn" data-tv-key="MEDIA_PLAY_PAUSE" title="Play / pause"><i data-lucide="play"></i><i data-lucide="pause"></i></button>
+                        <button type="button" class="tv-btn" data-tv-key="MEDIA_FAST_FORWARD" title="Fast forward"><i data-lucide="fast-forward"></i></button>
+                        <button type="button" class="tv-btn" data-tv-key="MEDIA_NEXT" title="Next"><i data-lucide="skip-forward"></i></button>
+                    </div>
+                    <div id="tv-apps" class="flex flex-wrap gap-2"></div>
+                    <div id="tv-msg" class="hidden text-[10px] font-mono"></div>
+                    <div id="tv-now" class="text-[10px] font-mono text-slate-500 truncate border-t border-slate-700/40 pt-1.5"></div>
+                </div>
+            </div>
+
+            <!-- Open on TV Widget -->
+            <div class="widget-card">
+                <h2 class="text-sm font-semibold tracking-wide text-slate-400 uppercase mb-3 flex items-center gap-2">
+                    <i data-lucide="monitor-play" class="w-4 h-4 text-purple-400"></i> Open on TV
+                </h2>
+                <div class="space-y-2">
+                    <div id="cast-target" class="text-[10px] font-mono text-slate-500 truncate"></div>
+                    <input id="cast-search" type="search" placeholder="Search movies and shows..." autocomplete="off"
+                           class="w-full rounded-lg bg-slate-900/60 border border-slate-700 px-3 py-2 text-sm text-slate-200 placeholder-slate-500 focus:outline-none focus:border-emerald-500">
+                    <div id="cast-heading" class="text-[10px] font-mono uppercase tracking-wide text-slate-500 truncate min-h-[1.5rem] flex items-center">Latest additions</div>
+                    <div id="cast-msg" class="hidden text-[11px] font-mono break-words"></div>
+                    <div id="cast-list" class="space-y-2 max-h-[26rem] overflow-y-auto pr-1">
+                        <div class="text-xs text-slate-500 py-2">Loading...</div>
+                    </div>
+                </div>
+            </div>
+            </div>
+
+            <!-- Media column: finding and adding shows -->
+            <div class="contents lg:flex lg:flex-col lg:gap-6">
+            <!-- Add Media (Sonarr shows / Radarr movies) Widget -->
+            <div class="widget-card">
+                <div class="flex items-center justify-between gap-2 mb-3">
+                    <h2 class="text-sm font-semibold tracking-wide text-slate-400 uppercase flex items-center gap-2">
+                        <i data-lucide="tv" class="w-4 h-4 text-sky-400"></i> Add Media
+                    </h2>
+                    <div class="flex rounded-md overflow-hidden border border-slate-700 text-[10px] font-mono shrink-0" role="group" aria-label="What to add">
+                        <button type="button" data-sn-app="sonarr" aria-pressed="true" class="px-2.5 py-1 cursor-pointer bg-emerald-600 text-white">Shows</button>
+                        <button type="button" data-sn-app="radarr" aria-pressed="false" class="px-2.5 py-1 cursor-pointer border-l border-slate-700 bg-slate-900/60 text-slate-400 hover:text-slate-200">Movies</button>
+                    </div>
+                </div>
+                <div class="space-y-2">
+                    <input id="sn-search" type="search" placeholder="Search for a show to add to Sonarr..." autocomplete="off"
+                           class="w-full rounded-lg bg-slate-900/60 border border-slate-700 px-3 py-2 text-sm text-slate-200 placeholder-slate-500 focus:outline-none focus:border-emerald-500">
+                    <div class="grid grid-cols-2 gap-2">
+                        <select id="sn-root" aria-label="Root folder" title="Where it is stored"
+                                class="min-w-0 rounded-lg bg-slate-900/60 border border-slate-700 px-2 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-emerald-500"></select>
+                        <select id="sn-profile" aria-label="Quality profile" title="Quality profile"
+                                class="min-w-0 rounded-lg bg-slate-900/60 border border-slate-700 px-2 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-emerald-500"></select>
+                        <select id="sn-monitor" aria-label="What to monitor" title="What to monitor"
+                                class="min-w-0 rounded-lg bg-slate-900/60 border border-slate-700 px-2 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-emerald-500"></select>
+                        <label class="flex items-center gap-2 text-xs text-slate-300 px-1 cursor-pointer">
+                            <input id="sn-now" type="checkbox" checked class="accent-emerald-500"> Search right away
+                        </label>
+                    </div>
+                    <div id="sn-msg" class="hidden text-[11px] font-mono break-words"></div>
+                    <div id="sn-list" class="space-y-2 max-h-[26rem] overflow-y-auto pr-1">
+                        <div class="text-xs text-slate-500 py-2">Type a name to search</div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Media Requests (Seerr) Widget -->
+            <div class="widget-card">
+                <h2 class="text-sm font-semibold tracking-wide text-slate-400 uppercase mb-3 flex items-center gap-2">
+                    <i data-lucide="inbox" class="w-4 h-4 text-sky-400"></i> Media Requests
+                </h2>
+                <div class="space-y-2">
+                    <div id="sr-summary" class="text-[11px] font-mono text-slate-400">Loading...</div>
+                    <div id="sr-msg" class="hidden text-[11px] font-mono break-words"></div>
+                    <div id="sr-list" class="space-y-2 max-h-[26rem] overflow-y-auto pr-1"></div>
+                </div>
+            </div>
+
+            <!-- Upcoming Episodes (Sonarr calendar) Widget -->
+            <div class="widget-card">
+                <h2 class="text-sm font-semibold tracking-wide text-slate-400 uppercase mb-3 flex items-center gap-2">
+                    <i data-lucide="calendar-days" class="w-4 h-4 text-sky-400"></i> Upcoming Episodes
+                </h2>
+                <div class="space-y-2">
+                    <div id="cal-msg" class="hidden text-[11px] font-mono break-words text-rose-400"></div>
+                    <div id="cal-list" class="space-y-3 max-h-[26rem] overflow-y-auto pr-1">
+                        <div class="text-xs text-slate-500 py-2">Loading...</div>
+                    </div>
+                </div>
+            </div>
+            </div>
+
+            <!-- Media column: downloads -->
+            <div class="contents lg:flex lg:flex-col lg:gap-6">
+            <!-- BitTorrent Engine Widget -->
+            <div class="widget-card">
+                <h2 class="text-sm font-semibold tracking-wide text-slate-400 uppercase mb-4 flex items-center gap-2">
+                    <i data-lucide="download-cloud" class="w-4 h-4 text-cyan-400"></i> BitTorrent Engine
+                </h2>
+                <div class="space-y-4 font-mono text-xs">
+                    <div>
+                        <div class="flex justify-between items-center mb-1.5">
+                            <span class="font-sans font-bold text-slate-300 text-[11px] flex items-center gap-1">
+                                <span class="w-1.5 h-1.5 rounded-full bg-slate-500" id="qb-dot"></span> qBittorrent Client
+                            </span>
+                            <span id="qb-status-badge" class="text-[10px] px-1.5 py-0.5 rounded font-sans font-bold uppercase bg-slate-700 text-slate-400">Off</span>
+                        </div>
+                        <div class="grid grid-cols-1 gap-y-1 text-[11px] text-slate-400">
+                            <div>Active Torrents: <span id="qb-active" class="text-slate-200">0</span></div>
+                            <div class="flex justify-between mt-0.5">
+                                <span class="text-cyan-400 flex items-center gap-0.5"><i data-lucide="arrow-down" class="w-3 h-3"></i> <span id="qb-dl">0 B/s</span></span>
+                                <span class="text-indigo-400 flex items-center gap-0.5"><i data-lucide="arrow-up" class="w-3 h-3"></i> <span id="qb-ul">0 B/s</span></span>
+                            </div>
+                        </div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Download Queue (Sonarr + Radarr) Widget -->
+            <div class="widget-card">
+                <h2 class="text-sm font-semibold tracking-wide text-slate-400 uppercase mb-3 flex items-center gap-2">
+                    <i data-lucide="download" class="w-4 h-4 text-sky-400"></i> Download Queue
+                </h2>
+                <div class="space-y-2">
+                    <div class="flex items-center justify-between gap-2">
+                        <div id="sq-summary" class="text-[11px] font-mono text-slate-400 truncate">Loading...</div>
+                        <span id="sq-vpn" class="text-[10px] px-1.5 py-0.5 rounded font-sans font-bold uppercase bg-slate-700 text-slate-400 shrink-0" title="Windscribe tunnel">VPN</span>
+                    </div>
+                    <div id="sq-msg" class="hidden text-[11px] font-mono break-words"></div>
+                    <div id="sq-list" class="space-y-2 max-h-[26rem] overflow-y-auto pr-1"></div>
+                </div>
+            </div>
+
+            <!-- Media Integrity Widget -->
+            <div class="widget-card">
+                <div class="flex justify-between items-center mb-4">
+                    <h2 class="text-sm font-semibold tracking-wide text-slate-400 uppercase flex items-center gap-2">
+                        <i data-lucide="film" class="w-4 h-4 text-rose-400"></i> Media Integrity
+                    </h2>
+                    <span id="media-last" class="text-[10px] font-mono text-slate-500">Never run</span>
+                </div>
+
+                <div class="flex flex-wrap gap-2 items-center">
+                    <select id="media-mode" class="flex-1 min-w-[10rem] bg-slate-900 border border-slate-700 rounded-md text-[11px] text-slate-300 px-2 py-1.5 font-mono cursor-pointer disabled:opacity-50">
+                        <option value="header">Header only (fast)</option>
+                        <option value="probe">Probe every packet (reads whole library)</option>
+                        <option value="full">Full decode (very slow on a Pi)</option>
+                    </select>
+                    <button id="media-start" onclick="startMediaCheck(false)" class="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-[11px] font-medium px-3 py-1.5 rounded-md transition-colors cursor-pointer whitespace-nowrap">Run check</button>
+                    <button id="media-recheck" onclick="startMediaCheck(true)" title="Check only the files in the current list again" class="bg-slate-700 hover:bg-slate-600 disabled:opacity-50 disabled:cursor-not-allowed text-white text-[11px] font-medium px-3 py-1.5 rounded-md transition-colors cursor-pointer whitespace-nowrap">Re-check listed</button>
+                    <button id="media-cancel" onclick="cancelMediaCheck()" class="hidden bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-medium px-3 py-1.5 rounded-md transition-colors cursor-pointer whitespace-nowrap">Cancel</button>
+                </div>
+
+                <div id="media-progress" class="hidden mt-3 bg-slate-900/50 p-3 rounded-lg border border-sky-500/30 flex flex-col gap-2">
+                    <div class="flex justify-between text-[11px] font-mono">
+                        <span id="media-progress-label" class="text-sky-400">Working...</span>
+                        <span id="media-progress-pct" class="text-slate-200 font-bold"></span>
+                    </div>
+                    <div class="w-full bg-slate-950 h-2 rounded-full overflow-hidden border border-slate-800">
+                        <div id="media-progress-bar" class="bg-sky-500 h-full transition-all duration-500" style="width: 0%"></div>
+                    </div>
+                    <div id="media-current" class="text-[10px] font-mono text-slate-400 truncate"></div>
+                </div>
+
+                <div id="media-summary" class="mt-3 text-[11px] font-mono text-slate-400"></div>
+                <div id="media-results" class="mt-2 space-y-1.5 max-h-[22rem] overflow-y-auto pr-1"></div>
+            </div>
+            </div>
+        </div>
+    </div>
+
+    <script>
+        function escapeHtml(str) {
+            return String(str ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
+        }
+
+        async function dispatchJellyfinCommand(sessionId, command) {
+            try {
+                const response = await fetch('/api/control/jellyfin', {
+                    method: 'POST',
+                    headers: {
+                        'Content-Type': 'application/json'
+                    },
+                    body: JSON.stringify({
+                        session_id: sessionId,
+                        command: command
+                    })
+                });
+                
+                if (response.ok) {
+                    updateMediaMetrics();
+                } else {
+                    console.error("Failed to route Jellyfin control command");
+                }
+            } catch (e) {
+                console.error("Error dispatching Jellyfin command:", e);
+            }
+        }
+
+        async function dispatchSubtitleToggle(sessionId, btnEl) {
+            const originalClass = btnEl.className;
+            try {
+                const res = await fetch('/api/jellyfin/subtitles/toggle', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ session_id: sessionId })
+                });
+                const data = await res.json();
+                // Brief flash to confirm the action landed (or didn't), since
+                // this button has no persistent status text next to it anymore
+                btnEl.className = data.status === 'success'
+                    ? "bg-emerald-600 border border-emerald-500 text-white px-2.5 py-1 rounded transition-all cursor-pointer flex items-center justify-center min-w-[32px] min-h-[24px]"
+                    : "bg-rose-600 border border-rose-500 text-white px-2.5 py-1 rounded transition-all cursor-pointer flex items-center justify-center min-w-[32px] min-h-[24px]";
+                if (data.status !== 'success') {
+                    console.warn("Subtitle toggle:", data.message);
+                }
+            } catch (e) {
+                console.error("Error dispatching subtitle toggle:", e);
+            } finally {
+                setTimeout(() => { btnEl.className = originalClass; }, 1200);
+            }
+        }
+
+        // Active Streams (Jellyfin) and BitTorrent Engine (qBittorrent) are fed by the same cached
+        // metrics endpoint the main dashboard polls.
+        async function updateMediaMetrics() {
+            try {
+                const response = await fetch('/api/dashboard/metrics');
+                if (!response.ok) throw new Error("Metrics engine out of bounds");
+                const data = await response.json();
+
+                if (document.getElementById('qb-status-badge')) {
+                    const qbBadge = document.getElementById('qb-status-badge');
+                    qbBadge.innerText = data.qbittorrent.status === 'active' ? 'ONLINE' : 'OFFLINE';
+                    qbBadge.className = data.qbittorrent.status === 'active'
+                        ? "text-[10px] px-2 py-0.5 font-sans font-semibold rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
+                        : "text-[10px] px-2 py-0.5 font-sans font-semibold rounded bg-slate-500/10 text-slate-400 border border-slate-500/20";
+                }
+                if (document.getElementById('qb-active')) document.getElementById('qb-active').innerText = data.qbittorrent.active_torrents;
+                if (document.getElementById('qb-dl')) document.getElementById('qb-dl').innerText = data.qbittorrent.dl_speed;
+                if (document.getElementById('qb-ul')) document.getElementById('qb-ul').innerText = data.qbittorrent.ul_speed;
+
+                if (document.getElementById('jf-version')) document.getElementById('jf-version').innerText = data.jellyfin.version;
+                
+                const jfContainer = document.getElementById('jellyfin-activity-container');
+                if (jfContainer) {
+                    if (data.jellyfin.playing && data.jellyfin.playing.length > 0) {
+                        jfContainer.innerHTML = data.jellyfin.playing.map(session => {
+                            const imageUrl = session.now_playing_id 
+                                ? `/api/jellyfin/poster/${encodeURIComponent(session.now_playing_id)}` 
+                                : null;
+
+                            return `
+                            <div class="bg-slate-900/40 p-3 rounded-lg border border-purple-500/20 flex gap-3 font-mono text-[11px]">
+                                ${imageUrl ? `
+                                <div class="w-12 h-18 rounded bg-slate-800 overflow-hidden shrink-0 border border-slate-700 shadow flex items-center justify-center">
+                                    <img src="${imageUrl}" class="w-full h-full object-cover" onerror="this.remove()"/>
+                                </div>
+                                ` : ''}
+                                
+                                <div class="flex flex-col justify-between gap-1 flex-1 min-w-0">
+                                    <div class="flex justify-between items-start gap-2">
+                                        <div class="truncate text-slate-200 font-sans font-bold text-xs" title="${session.title}">${session.title}</div>
+                                        <span class="text-[9px] px-1.5 bg-purple-500/10 border border-purple-500/20 text-purple-400 rounded shrink-0">${session.client}</span>
+                                    </div>
+                                    <div class="text-slate-400 flex justify-between items-center text-[10px] mt-1">
+                                        <span>User: <strong class="text-slate-300 font-sans">${session.user}</strong></span>
+                                        <div class="flex gap-1.5 items-center">
+                                            <button onclick="dispatchSubtitleToggle('${session.session_id}', this)" class="bg-blue-600/20 hover:bg-blue-600 border border-blue-500/30 text-blue-300 hover:text-white px-2.5 py-1 rounded transition-all cursor-pointer flex items-center justify-center min-w-[32px] min-h-[24px]" title="Toggle English subtitles">
+                                                <i data-lucide="captions" class="w-3.5 h-3.5"></i>
+                                            </button>
+                                            <button onclick="dispatchJellyfinCommand('${session.session_id}', 'PlayPause')" class="bg-purple-600/20 hover:bg-purple-600 border border-purple-500/30 text-purple-300 hover:text-white px-2.5 py-1 rounded transition-all cursor-pointer flex items-center justify-center min-w-[32px] min-h-[24px]">
+                                                <i data-lucide="${session.is_paused ? 'play' : 'pause'}" class="w-3.5 h-3.5"></i>
+                                            </button>
+                                            <button onclick="dispatchJellyfinCommand('${session.session_id}', 'Stop')" class="bg-rose-600/20 hover:bg-rose-600 border border-rose-500/30 text-rose-400 hover:text-white px-2.5 py-1 rounded transition-all cursor-pointer text-[10px] font-sans font-medium h-[24px] flex items-center justify-center">
+                                                Stop
+                                            </button>
+                                        </div>
+                                    </div>
+                                </div>
+                            </div>
+                            `;
+                        }).join('');
+                        if (typeof lucide !== 'undefined') lucide.createIcons();
+                    } else {
+                        jfContainer.innerHTML = `<div class="text-slate-500 italic text-center py-4 text-xs">No active content streams playing.</div>`;
+                    }
+                }
+
+            } catch (error) {
+                console.error("Media metrics pulse down:", error);
+            }
+        }
+
+        // --- Media Integrity widget (check_media_headers.sh) ---
+        let mediaPollTimer = null;
+        function scheduleMediaPoll(ms) { clearTimeout(mediaPollTimer); mediaPollTimer = setTimeout(updateMediaWidget, ms); }
+
+        async function startMediaCheck(recheck) {
+            const mode = document.getElementById('media-mode').value;
+            const warnings = {
+                probe: 'Probe reads every file end to end. On a large library that keeps the media drive spinning for hours. Continue?',
+                full: 'Full decode checks every frame of every file. On the Pi that can take days. Continue?'
+            };
+            // Re-checking the listed files only touches a handful of files, so no warning there.
+            if (!recheck && warnings[mode] && !confirm(warnings[mode])) return;
+            try {
+                const res = await fetch('/api/media/check', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ mode: mode, recheck: !!recheck })
+                });
+                if (!res.ok) {
+                    const err = await res.json().catch(() => ({}));
+                    alert(`Could not start the media check: ${err.detail || res.status}`);
+                }
+            } catch (e) { console.error("Media check start dropped:", e); }
+            scheduleMediaPoll(300);
+        }
+
+        async function cancelMediaCheck() {
+            if (!confirm('Stop the media check? The previous report is kept and no new report is written.')) return;
+            try {
+                const res = await fetch('/api/media/cancel', { method: 'POST' });
+                if (!res.ok) {
+                    const err = await res.json().catch(() => ({}));
+                    alert(`Cancel failed: ${err.detail || res.status}`);
+                }
+            } catch (e) { console.error("Media check cancel dropped:", e); }
+            scheduleMediaPoll(300);
+        }
+
+        async function updateMediaWidget() {
+            let busy = false;
+            try {
+                const res = await fetch('/api/media/status');
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                const d = await res.json();
+                const el = id => document.getElementById(id);
+                busy = d.status !== 'idle';
+                const lr = d.last_result;
+
+                el('media-mode').disabled = busy;
+                el('media-start').disabled = busy || !d.library_mounted;
+                el('media-start').title = d.library_mounted ? '' : 'Media library is not mounted';
+                el('media-recheck').disabled = busy || !d.library_mounted || !(d.results_total > 0);
+                el('media-cancel').classList.toggle('hidden', !busy);
+                el('media-last').innerText = lr ? `Last run ${lr.finished_at}` : 'Never run';
+
+                el('media-progress').classList.toggle('hidden', !busy);
+                // the summary/list below belong to the previous run while a new scan is going
+                el('media-summary').classList.toggle('opacity-40', busy);
+                el('media-results').classList.toggle('opacity-40', busy);
+                if (busy) {
+                    const deep = d.mode !== 'header';
+                    const pct = d.total > 0 ? Math.min(100, Math.round(d.processed / d.total * 100)) : 0;
+                    const what = d.recheck ? 'Re-checking' : 'Checking';
+                    if (d.status === 'counting') {
+                        el('media-progress-label').innerText = d.recheck ? 'Preparing list...' : 'Counting files...';
+                    } else if (deep) {
+                        el('media-progress-label').innerText = `${what} (${d.mode}): ${d.processed} of ${d.total}`;
+                    } else {
+                        el('media-progress-label').innerText = `${what} headers of ${d.total} files...`;
+                    }
+                    // Header mode prints no per-file progress, so its bar is a full-width "working" bar.
+                    el('media-progress-pct').innerText = (deep && d.status === 'running') ? `${pct}%` : '';
+                    el('media-progress-bar').style.width = `${deep ? pct : 100}%`;
+                    el('media-current').innerText = d.current || '';
+                } else if (lr) {
+                    const labels = { ok: 'Clean', problems: `${lr.problems} problem file(s)`, cancelled: 'Cancelled', error: 'Failed' };
+                    const colors = { ok: 'text-emerald-400', problems: 'text-rose-400', cancelled: 'text-amber-400', error: 'text-rose-400' };
+                    const parts = [
+                        `<span class="${colors[lr.outcome] || 'text-slate-300'} font-bold">${escapeHtml(labels[lr.outcome] || lr.outcome)}</span>`,
+                        lr.mode && lr.mode !== 'unknown' ? escapeHtml(lr.recheck ? `${lr.mode} re-check` : lr.mode) : null,
+                        lr.checked ? `${escapeHtml(lr.checked)} files checked` : null,
+                        `finished ${escapeHtml(lr.finished_at)}`
+                    ].filter(Boolean);
+                    let html = parts.join(' &middot; ');
+                    if (lr.detail) html += `<div class="mt-1 text-[10px] text-rose-300/80 break-words">${escapeHtml(lr.detail)}</div>`;
+                    el('media-summary').innerHTML = html;
+                }
+
+                if (!busy) {
+                    const rows = d.results || [];
+                    const note = d.results_total > rows.length
+                        ? `<div class="text-[10px] text-slate-500 font-mono text-center pt-1">Showing ${rows.length} of ${d.results_total} - full list in the report file</div>` : '';
+                    el('media-results').innerHTML = rows.map(r => {
+                        const slash = r.path.lastIndexOf('/');
+                        const name = slash >= 0 ? r.path.slice(slash + 1) : r.path;
+                        const dir = slash >= 0 ? r.path.slice(0, slash) : '';
+                        const badge = r.reason === 'TOOL_ERROR' ? 'text-amber-400' : 'text-rose-400';
+                        return `
+                        <div class="bg-slate-900/30 px-2.5 py-1.5 rounded border border-slate-700/40 text-[10px] font-mono" title="${escapeHtml(r.path)}">
+                            <div class="flex justify-between items-center gap-2">
+                                <span class="text-slate-200 truncate">${escapeHtml(name)}</span>
+                                <span class="${badge} font-bold shrink-0">${escapeHtml(r.reason)}</span>
+                            </div>
+                            <div class="text-slate-500 truncate">${escapeHtml(dir)}</div>
+                            ${r.detail ? `<div class="text-slate-400 truncate" title="${escapeHtml(r.detail)}">${escapeHtml(r.detail)}</div>` : ''}
+                        </div>`;
+                    }).join('') + note;
+                }
+            } catch (e) {
+                console.error("Media status update dropped:", e);
+            } finally {
+                scheduleMediaPoll(busy ? 1500 : 30000);
+            }
+        }
+
+        // --- TV remote (Google TV / Android TV) ---
+        // Buttons fire on pointerdown (not click) so taps feel instant on a phone; directional and
+        // volume keys auto-repeat while held. The backend only accepts keys from its own allowlist.
+        const TV_REPEAT_KEYS = new Set(['DPAD_UP', 'DPAD_DOWN', 'DPAD_LEFT', 'DPAD_RIGHT', 'VOLUME_UP', 'VOLUME_DOWN']);
+        let tvRepeatDelay = null, tvRepeatTimer = null, tvSending = false, tvMsgTimer = null, tvAppsKey = '';
+        // Several TVs: one selection, shared by the remote and by Open on TV, remembered in this browser.
+        let tvList = [], tvListKey = '', tvInstalled = true, tvFindBusy = false, tvPairBusy = false;
+        let tvSelected = '';
+        try { tvSelected = localStorage.getItem('dashboard.tvSelected') || ''; } catch (e) { /* storage can be blocked */ }
+        const tvCurrent = () => tvList.find(t => t.id === tvSelected) || null;
+        function tvChoose(id) {
+            tvSelected = id;
+            try { localStorage.setItem('dashboard.tvSelected', id); } catch (e) { /* storage can be blocked */ }
+        }
+        const tvStateLabel = (t) => !t.connected ? (t.needs_pairing ? 'not paired' : 'offline') : (t.is_on === false ? 'standby' : 'online');
+
+        function showTvMessage(text, isError) {
+            const el = document.getElementById('tv-msg');
+            if (!el) return;
+            el.textContent = text;
+            el.className = `text-[10px] font-mono ${isError ? 'text-rose-400' : 'text-slate-400'}`;
+            clearTimeout(tvMsgTimer);
+            tvMsgTimer = setTimeout(() => el.classList.add('hidden'), 3500);
+        }
+
+        function stopTvRepeat() {
+            clearTimeout(tvRepeatDelay);
+            clearInterval(tvRepeatTimer);
+            tvRepeatDelay = tvRepeatTimer = null;
+        }
+
+        async function sendTvKey(key, isRepeat) {
+            if (isRepeat && tvSending) return;   // don't pile requests up while a button is held
+            tvSending = true;
+            try {
+                const res = await fetch('/api/tv/key', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ tv: tvSelected, key })
+                });
+                if (!res.ok) {
+                    const err = await res.json().catch(() => ({}));
+                    showTvMessage(err.detail || `TV error ${res.status}`, true);
+                    stopTvRepeat();
+                }
+            } catch (e) {
+                showTvMessage('Request failed - check your connection', true);
+                stopTvRepeat();
+            } finally {
+                tvSending = false;
+            }
+        }
+
+        async function launchTvApp(app, label) {
+            try {
+                const res = await fetch('/api/tv/app', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ tv: tvSelected, app })
+                });
+                if (res.ok) {
+                    const d = await res.json().catch(() => ({}));
+                    showTvMessage(d.method === 'adb' ? `Launching ${label}...`
+                        : `Launch request sent for ${label} (the TV may ignore it)`, false);
+                } else {
+                    const err = await res.json().catch(() => ({}));
+                    showTvMessage(err.detail || `TV error ${res.status}`, true);
+                }
+            } catch (e) {
+                showTvMessage('Request failed - check your connection', true);
+            }
+        }
+
+        document.addEventListener('pointerdown', (e) => {
+            const btn = e.target.closest('[data-tv-key]');
+            if (!btn || btn.dataset.tvKey === 'POWER' || e.button > 0) return;   // power is confirmed on click
+            const key = btn.dataset.tvKey;
+            if (navigator.vibrate) navigator.vibrate(8);
+            stopTvRepeat();
+            sendTvKey(key, false);
+            if (TV_REPEAT_KEYS.has(key)) {
+                tvRepeatDelay = setTimeout(() => {
+                    tvRepeatTimer = setInterval(() => sendTvKey(key, true), 140);
+                }, 450);
+            }
+        });
+        ['pointerup', 'pointercancel'].forEach(t => document.addEventListener(t, stopTvRepeat));
+        window.addEventListener('blur', stopTvRepeat);
+
+        document.addEventListener('click', (e) => {
+            const keyBtn = e.target.closest('[data-tv-key]');
+            if (keyBtn) {
+                const key = keyBtn.dataset.tvKey;
+                if (key === 'POWER') {
+                    if (confirm('Toggle TV power (on / standby)?')) sendTvKey(key, false);
+                } else if (e.detail === 0) {
+                    sendTvKey(key, false);   // keyboard activation (Enter/Space); mouse and touch are handled on pointerdown
+                }
+                return;
+            }
+            const appBtn = e.target.closest('[data-tv-app]');
+            if (appBtn) { launchTvApp(appBtn.dataset.tvApp, appBtn.textContent.trim()); return; }
+            if (e.target.closest('[data-tv-find]')) { tvFind(); return; }
+            if (e.target.closest('[data-tv-find-close]')) { document.getElementById('tv-find-panel').classList.add('hidden'); return; }
+            const addBtn = e.target.closest('[data-tv-add]');
+            if (addBtn) { tvAdd(addBtn.dataset.tvAdd, addBtn.dataset.tvAddName || '', addBtn); return; }
+            const manual = e.target.closest('[data-tv-add-manual]');
+            if (manual) { tvAdd(document.getElementById('tv-add-ip').value.trim(), '', manual); return; }
+            if (e.target.closest('[data-tv-rename]')) { tvRename(); return; }
+            if (e.target.closest('[data-tv-remove]')) { tvRemove(); return; }
+            const pairStart = e.target.closest('[data-tv-pair-start]');
+            if (pairStart) { tvPairStart(pairStart); return; }
+            const pairFinish = e.target.closest('[data-tv-pair-finish]');
+            if (pairFinish) tvPairFinish(pairFinish);
+        });
+        document.addEventListener('change', (e) => {
+            if (e.target.id === 'tv-select') { tvChoose(e.target.value); updateTvStatus(); }
+        });
+        document.addEventListener('keydown', (e) => {
+            if (e.key !== 'Enter') return;
+            if (e.target.id === 'tv-add-ip') document.querySelector('[data-tv-add-manual]').click();
+            else if (e.target.id === 'tv-pair-code') document.querySelector('[data-tv-pair-finish]').click();
+        });
+
+        // Small JSON helper for the TV management calls: returns {ok, data}; never throws.
+        async function tvApi(method, url, body) {
+            try {
+                const res = await fetch(url, {
+                    method,
+                    headers: body ? { 'Content-Type': 'application/json' } : undefined,
+                    body: body ? JSON.stringify(body) : undefined
+                });
+                const data = await res.json().catch(() => ({}));
+                return { ok: res.ok, data: res.ok ? data : { detail: data.detail || `Dashboard error ${res.status}` } };
+            } catch (e) {
+                return { ok: false, data: { detail: 'Request failed - check your connection' } };
+            }
+        }
+
+        function tvFindRowHtml(t) {
+            const extra = [t.network, t.adb ? 'ADB open' : ''].filter(Boolean).join(' \u00b7 ');
+            return `<div class="flex items-center gap-2 p-2 rounded-lg bg-slate-900/40 border border-slate-700/40">
+                <div class="min-w-0 flex-1">
+                    <div class="text-sm text-slate-200 truncate">${escapeHtml(t.name || 'Android TV')}</div>
+                    <div class="text-[10px] font-mono text-slate-500 truncate">${escapeHtml(t.ip)} \u00b7 ${escapeHtml(extra)}</div>
+                </div>
+                ${t.known ? '<span class="text-[10px] font-mono text-slate-500 shrink-0">Added</span>'
+                    : `<button type="button" class="tv-btn px-3 shrink-0" style="min-height:2rem" data-tv-add="${escapeHtml(t.ip)}" data-tv-add-name="${escapeHtml(t.name || '')}">Add</button>`}
+            </div>`;
+        }
+
+        async function tvFind() {
+            if (tvFindBusy) return;
+            tvFindBusy = true;
+            const panel = document.getElementById('tv-find-panel');
+            const status = document.getElementById('tv-find-status');
+            const list = document.getElementById('tv-find-list');
+            panel.classList.remove('hidden');
+            list.innerHTML = '';
+            status.className = 'text-[11px] font-mono text-slate-400';
+            status.textContent = 'Searching your network and Tailscale (about 10 seconds)...';
+            const r = await tvApi('POST', '/api/tv/discover');
+            tvFindBusy = false;
+            if (!r.ok) {
+                status.className = 'text-[11px] font-mono text-rose-400';
+                status.textContent = r.data.detail;
+                return;
+            }
+            const tvs = r.data.tvs || [];
+            list.innerHTML = tvs.map(tvFindRowHtml).join('');
+            status.textContent = (tvs.length
+                ? `Found ${tvs.length} TV${tvs.length === 1 ? '' : 's'}`
+                : 'No TVs found. Make sure the TV is fully on (not standby), or add it by IP below.')
+                + (r.data.notes && r.data.notes.length ? ' \u2014 ' + r.data.notes.join('; ') : '');
+        }
+
+        async function tvAdd(ip, suggestedName, btn) {
+            if (!ip) { showTvMessage('Enter the TV\'s IP address', true); return; }
+            const name = prompt('Name for this TV:', suggestedName);
+            if (name === null) return;
+            btn.disabled = true;
+            const r = await tvApi('POST', '/api/tv', { name, ip });
+            btn.disabled = false;
+            if (!r.ok) { showTvMessage(r.data.detail, true); return; }
+            tvChoose(r.data.id);
+            document.getElementById('tv-add-ip').value = '';
+            showTvMessage(`Added ${r.data.name}`, false);
+            if (btn.dataset.tvAdd) btn.replaceWith(Object.assign(document.createElement('span'),
+                { className: 'text-[10px] font-mono text-slate-500 shrink-0', textContent: 'Added' }));
+            await updateTvStatus();
+            setTimeout(updateTvStatus, 1500);   // the "not paired" state shows up once the first connect attempt fails
+        }
+
+        async function tvRename() {
+            const cur = tvCurrent();
+            if (!cur) return;
+            const name = prompt('New name for this TV:', cur.name);
+            if (name === null) return;
+            const r = await tvApi('PATCH', `/api/tv/${encodeURIComponent(cur.id)}`, { name });
+            if (!r.ok) showTvMessage(r.data.detail, true);
+            updateTvStatus();
+        }
+
+        async function tvRemove() {
+            const cur = tvCurrent();
+            if (!cur || !confirm(`Remove ${cur.name} from the dashboard? (This doesn't unpair it on the TV.)`)) return;
+            const r = await tvApi('DELETE', `/api/tv/${encodeURIComponent(cur.id)}`);
+            showTvMessage(r.ok ? `Removed ${cur.name}` : r.data.detail, !r.ok);
+            updateTvStatus();
+        }
+
+        async function tvPairStart(btn) {
+            const cur = tvCurrent();
+            if (!cur || tvPairBusy) return;
+            tvPairBusy = true; btn.disabled = true;
+            const r = await tvApi('POST', `/api/tv/${encodeURIComponent(cur.id)}/pair/start`);
+            tvPairBusy = false; btn.disabled = false;
+            if (!r.ok) { showTvMessage(r.data.detail, true); return; }
+            await updateTvStatus();
+            const input = document.getElementById('tv-pair-code');
+            input.value = '';
+            input.focus();
+        }
+
+        async function tvPairFinish(btn) {
+            const cur = tvCurrent();
+            const input = document.getElementById('tv-pair-code');
+            if (!cur || tvPairBusy) return;
+            tvPairBusy = true; btn.disabled = true;
+            const r = await tvApi('POST', `/api/tv/${encodeURIComponent(cur.id)}/pair/finish`, { code: input.value.trim() });
+            tvPairBusy = false; btn.disabled = false;
+            if (r.ok) {
+                input.value = '';
+                showTvMessage(`${cur.name} is paired`, false);
+                setTimeout(updateTvStatus, 800);
+            } else {
+                showTvMessage(r.data.detail, true);
+            }
+            updateTvStatus();
+        }
+
+        function renderTvStatus(d) {
+            const badge = document.getElementById('tv-status-badge');
+            const base = 'ml-auto text-[10px] px-2 py-0.5 font-sans font-semibold rounded normal-case ';
+            const styles = {
+                online: 'bg-emerald-500/10 text-emerald-400 border border-emerald-500/20',
+                standby: 'bg-amber-500/10 text-amber-400 border border-amber-500/20',
+                offline: 'bg-rose-500/10 text-rose-400 border border-rose-500/20',
+                off: 'bg-slate-500/10 text-slate-400 border border-slate-500/20'
+            };
+            tvInstalled = d.installed !== false;
+            tvList = d.tvs || [];
+            if (!tvList.some(t => t.id === tvSelected)) tvChoose(tvList.length ? tvList[0].id : '');
+            const sel = tvCurrent();
+
+            // The dropdown is rebuilt only when something in it changed, so it never closes under your finger.
+            const select = document.getElementById('tv-select');
+            const listKey = JSON.stringify(tvList.map(t => [t.id, t.name, tvStateLabel(t)])) + '|' + tvSelected;
+            if (listKey !== tvListKey) {
+                tvListKey = listKey;
+                select.innerHTML = tvList.length
+                    ? tvList.map(t => {
+                        const st = tvStateLabel(t);
+                        return `<option value="${escapeHtml(t.id)}">${escapeHtml(t.name)}${st === 'online' ? '' : ' \u00b7 ' + st}</option>`;
+                    }).join('')
+                    : '<option value="">No TVs yet</option>';
+                select.value = tvSelected;
+            }
+            select.disabled = !tvList.length;
+            document.getElementById('tv-rename-btn').disabled = !sel;
+            document.getElementById('tv-remove-btn').disabled = !sel;
+
+            let label, style;
+            if (!tvInstalled) { label = 'Not set up'; style = styles.off; }
+            else if (!sel) { label = 'No TV'; style = styles.off; }
+            else if (!sel.connected) { label = sel.needs_pairing ? 'Not paired' : 'Offline'; style = sel.needs_pairing ? styles.standby : styles.offline; }
+            else if (sel.is_on === false) { label = 'Standby'; style = styles.standby; }
+            else { label = 'Online'; style = styles.online; }
+            badge.className = base + style;
+            badge.innerText = label;
+
+            const nowEl = document.getElementById('tv-now');
+            nowEl.textContent = !tvInstalled ? 'Run: pip install -r requirements.txt, then restart the dashboard'
+                : !sel ? 'Use the search button to find your TVs'
+                : (sel.error || (sel.current_app ? `Foreground: ${sel.current_app}` : ''));
+
+            const pairPanel = document.getElementById('tv-pair-panel');
+            const needsPair = !!sel && (sel.needs_pairing || sel.pairing);
+            pairPanel.classList.toggle('hidden', !needsPair);
+            if (needsPair) {
+                document.getElementById('tv-pair-text').textContent = sel.pairing
+                    ? `Type the code now showing on ${sel.name}'s screen.`
+                    : `${sel.name} isn't paired with the dashboard yet. Turn it on, then start pairing: it will show a code.`;
+                document.getElementById('tv-pair-start-row').classList.toggle('hidden', !!sel.pairing);
+                document.getElementById('tv-pair-code-row').classList.toggle('hidden', !sel.pairing);
+            }
+
+            const target = document.getElementById('cast-target');
+            if (target) target.textContent = sel ? `Opening on: ${sel.name}` : 'No TV selected - add one in the TV Remote widget';
+
+            const appsKey = JSON.stringify(d.apps || []);
+            if (appsKey !== tvAppsKey) {   // only rebuild the launcher when the list changes
+                tvAppsKey = appsKey;
+                document.getElementById('tv-apps').innerHTML = (d.apps || []).map(a =>
+                    `<button type="button" class="tv-btn px-3" data-tv-app="${escapeHtml(a.id)}">${a.icon ? `<img alt="" src="/api/tv/icon/${encodeURIComponent(a.id)}">` : ''}${escapeHtml(a.label)}</button>`
+                ).join('');
+            }
+        }
+
+        async function updateTvStatus() {
+            const badge = document.getElementById('tv-status-badge');
+            if (!badge) return;
+            try {
+                const res = await fetch('/api/tv/status');
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
+                renderTvStatus(await res.json());
+            } catch (e) {
+                badge.className = 'ml-auto text-[10px] px-2 py-0.5 font-sans font-semibold rounded normal-case bg-rose-500/10 text-rose-400 border border-rose-500/20';
+                badge.innerText = 'Offline';
+                console.error("TV status update dropped:", e);
+            }
+        }
+
+        // --- Open on TV: browse Jellyfin here, open the title's page in Wholphin on the TV ---
+        // Wholphin can't be told to start playback remotely, so this stops at the title's page (a movie's,
+        // or a show's) and Play is pressed on the TV (or with the remote widget). Each row has an explicit Open
+        // button rather than a tappable row, so scrolling a list on a phone can't change the TV.
+        let castBusy = false, castSeq = 0, castMsgTimer = null, castSearchTimer = null;
+
+        function showCastMessage(text, isError, sticky) {
+            const el = document.getElementById('cast-msg');
+            if (!el) return;
+            el.textContent = text;
+            el.className = `text-[11px] font-mono break-words ${isError ? 'text-rose-400' : 'text-slate-400'}`;
+            clearTimeout(castMsgTimer);
+            if (!sticky) castMsgTimer = setTimeout(() => el.classList.add('hidden'), isError ? 9000 : 4000);
+        }
+
+        function castRowHtml(it) {
+            const meta = [it.subtitle, it.minutes ? `${it.minutes} min` : ''].filter(Boolean).join(' \u00b7 ');
+            return `<div class="flex items-center gap-3 p-2 rounded-lg bg-slate-900/40 border border-slate-700/40">
+                <img class="cast-poster w-10 h-14 rounded object-cover bg-slate-800 shrink-0" loading="lazy" alt="" src="/api/jellyfin/poster/${escapeHtml(it.id)}">
+                <div class="min-w-0 flex-1">
+                    <div class="text-sm text-slate-200 truncate">${escapeHtml(it.name)}</div>
+                    <div class="text-[10px] font-mono text-slate-500 truncate">${escapeHtml(meta)}</div>
+                </div>
+                <button type="button" class="tv-btn px-3 shrink-0" data-cast-play="${escapeHtml(it.id)}" data-cast-name="${escapeHtml(it.name)}">Open</button>
+            </div>`;
+        }
+
+        async function loadCastLibrary() {
+            const list = document.getElementById('cast-list');
+            if (!list) return;
+            const q = document.getElementById('cast-search').value.trim();
+            const params = new URLSearchParams();
+            if (q) params.set('q', q);
+            document.getElementById('cast-heading').textContent = q ? `Results for "${q}"` : 'Latest additions';
+            const seq = ++castSeq;   // ignore answers that arrive after a newer search was started
+            try {
+                const res = await fetch('/api/tv/library?' + params.toString());
+                const body = await res.json().catch(() => ({}));
+                if (seq !== castSeq) return;
+                if (!res.ok) {
+                    list.innerHTML = `<div class="text-xs text-rose-400 py-2">${escapeHtml(body.detail || `Dashboard error ${res.status} - see: journalctl -u dashboard`)}</div>`;
+                    return;
+                }
+                list.innerHTML = (body.items || []).length
+                    ? body.items.map(castRowHtml).join('')
+                    : '<div class="text-xs text-slate-500 py-2">Nothing found</div>';
+                list.scrollTop = 0;
+            } catch (e) {
+                if (seq === castSeq) list.innerHTML = '<div class="text-xs text-rose-400 py-2">Could not reach the dashboard</div>';
+            }
+        }
+
+        async function castPlay(id, name, btn) {
+            if (castBusy) return;
+            castBusy = true;
+            btn.disabled = true;
+            showCastMessage(`Opening "${name}" on ${(tvCurrent() || {}).name || 'the TV'}...`, false, true);
+            try {
+                const res = await fetch('/api/tv/open', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ tv: tvSelected, item_id: id })
+                });
+                const d = await res.json().catch(() => ({}));
+                if (res.ok) showCastMessage(`Opened on ${(tvCurrent() || {}).name || 'the TV'}: ${d.name || name} - press Play there`, false);
+                else showCastMessage(d.detail || `Dashboard error ${res.status} - see: journalctl -u dashboard`, true);
+            } catch (e) {
+                showCastMessage('Request failed - check your connection', true);
+            } finally {
+                castBusy = false;
+                btn.disabled = false;
+            }
+        }
+
+        function initCast() {
+            const input = document.getElementById('cast-search');
+            if (!input) return;
+            input.addEventListener('input', () => {
+                clearTimeout(castSearchTimer);
+                castSearchTimer = setTimeout(loadCastLibrary, 350);
+            });
+            document.addEventListener('click', (e) => {
+                const play = e.target.closest('[data-cast-play]');
+                if (play) castPlay(play.dataset.castPlay, play.dataset.castName || 'item', play);
+            });
+            // Posters that don't exist come back 404; hide the broken-image icon.
+            document.addEventListener('error', (e) => {
+                if (e.target && e.target.classList && e.target.classList.contains('cast-poster')) e.target.style.visibility = 'hidden';
+            }, true);
+            loadCastLibrary();
+        }
+
+        // --- Add Media: search for a show (Sonarr) or a movie (Radarr) and add it ---
+        // The browser only talks to this app; the apps' addresses and API keys stay on the server.
+        const SN_APPS = {
+            sonarr: {
+                label: 'Sonarr', noun: 'show', idField: 'tvdb_id', searchingFor: 'episodes',
+                monitor: [['all', 'Monitor: all episodes'], ['future', 'Monitor: future episodes'], ['missing', 'Monitor: missing episodes'],
+                          ['firstSeason', 'Monitor: first season'], ['pilot', 'Monitor: pilot only'], ['none', 'Monitor: none']]
+            },
+            radarr: {
+                label: 'Radarr', noun: 'movie', idField: 'tmdb_id', searchingFor: 'the movie',
+                monitor: [['movieOnly', 'Monitor: movie only'], ['movieAndCollection', 'Monitor: movie + collection'], ['none', 'Monitor: none']]
+            }
+        };
+        let snApp = 'sonarr', snSeq = 0, snMsgTimer = null, snSearchTimer = null, snBusy = false;
+        const snOptions = {};   // each app's root folders and quality profiles, fetched once
+        const SN_PREFS_KEY = 'dashboard.addMedia';
+        const SN_OLD_PREFS_KEY = 'dashboard.sonarrAdd';   // from before Radarr: Sonarr's choices only
+
+        function snPrefs() {
+            try {
+                const p = JSON.parse(localStorage.getItem(SN_PREFS_KEY));
+                if (p) return p;
+                const old = JSON.parse(localStorage.getItem(SN_OLD_PREFS_KEY));
+                return old ? { app: 'sonarr', sonarr: old } : {};
+            } catch (e) { return {}; }
+        }
+        function snStorePrefs(prefs) {
+            try { localStorage.setItem(SN_PREFS_KEY, JSON.stringify(prefs)); } catch (e) { /* private mode etc. */ }
+        }
+        function snSavePrefs() {   // the choices on screen belong to the app that is showing
+            const prefs = snPrefs();
+            prefs.app = snApp;
+            prefs[snApp] = {
+                root: document.getElementById('sn-root').value, profile: document.getElementById('sn-profile').value,
+                monitor: document.getElementById('sn-monitor').value, now: document.getElementById('sn-now').checked
+            };
+            snStorePrefs(prefs);
+        }
+
+        function showSnMessage(text, isError, sticky) {
+            const el = document.getElementById('sn-msg');
+            if (!el) return;
+            el.textContent = text;
+            el.className = `text-[11px] font-mono break-words ${isError ? 'text-rose-400' : 'text-emerald-400'}`;
+            clearTimeout(snMsgTimer);
+            if (!sticky) snMsgTimer = setTimeout(() => el.classList.add('hidden'), isError ? 9000 : 5000);
+        }
+
+        function snRowHtml(it) {
+            const cfg = SN_APPS[snApp];
+            const runtime = it.runtime ? `${Math.floor(it.runtime / 60) ? Math.floor(it.runtime / 60) + 'h ' : ''}${it.runtime % 60}m` : '';
+            const meta = [it.year || '', it.network, it.seasons ? `${it.seasons} season${it.seasons === 1 ? '' : 's'}` : '', runtime, it.status]
+                .filter(Boolean).join(' · ');
+            const inLib = `<span class="text-[10px] font-mono text-emerald-400 shrink-0 px-2">In ${cfg.label}</span>`;
+            const action = it.in_library
+                ? inLib
+                : `<button type="button" class="tv-btn px-3 shrink-0" data-sn-add="${escapeHtml(it[cfg.idField])}" data-sn-name="${escapeHtml(it.title)}">Add</button>`;
+            return `<div class="flex items-start gap-3 p-2 rounded-lg bg-slate-900/40 border border-slate-700/40">
+                <img class="cast-poster w-10 h-14 rounded object-cover bg-slate-800 shrink-0" loading="lazy" alt="" src="${escapeHtml(it.poster || '')}">
+                <div class="min-w-0 flex-1">
+                    <div class="text-sm text-slate-200 truncate">${escapeHtml(it.title)}</div>
+                    <div class="text-[10px] font-mono text-slate-500 truncate">${escapeHtml(meta)}</div>
+                    <div class="text-[10px] text-slate-500 line-clamp-2">${escapeHtml(it.overview)}</div>
+                </div>
+                ${action}
+            </div>`;
+        }
+
+        async function snSearch() {
+            const list = document.getElementById('sn-list');
+            if (!list) return;
+            const app = snApp, cfg = SN_APPS[app];
+            const q = document.getElementById('sn-search').value.trim();
+            if (q.length < 2) {
+                snSeq++;
+                list.innerHTML = '<div class="text-xs text-slate-500 py-2">Type a name to search</div>';
+                return;
+            }
+            const seq = ++snSeq;   // ignore answers that arrive after a newer search (or a switch of app) was started
+            list.innerHTML = '<div class="text-xs text-slate-500 py-2">Searching...</div>';
+            try {
+                const res = await fetch(`/api/${app}/lookup?` + new URLSearchParams({ q }).toString());
+                const body = await res.json().catch(() => ({}));
+                if (seq !== snSeq) return;
+                if (!res.ok) {
+                    list.innerHTML = `<div class="text-xs text-rose-400 py-2">${escapeHtml(body.detail || `Dashboard error ${res.status} - see: journalctl -u dashboard`)}</div>`;
+                    return;
+                }
+                list.innerHTML = (body.items || []).length
+                    ? body.items.map(snRowHtml).join('')
+                    : `<div class="text-xs text-slate-500 py-2">No ${cfg.noun} found</div>`;
+                list.scrollTop = 0;
+            } catch (e) {
+                if (seq === snSeq) list.innerHTML = '<div class="text-xs text-rose-400 py-2">Could not reach the dashboard</div>';
+            }
+        }
+
+        async function snAdd(id, name, btn) {
+            if (snBusy) return;
+            const app = snApp, cfg = SN_APPS[app];
+            const root = document.getElementById('sn-root').value;
+            const profile = document.getElementById('sn-profile').value;
+            if (!root || !profile) {
+                showSnMessage('Pick a root folder and quality profile first', true);
+                return;
+            }
+            snBusy = true;
+            btn.disabled = true;
+            showSnMessage(`Adding "${name}"...`, false, true);
+            try {
+                const res = await fetch(`/api/${app}/add`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({
+                        [cfg.idField]: Number(id), root_folder_path: root, quality_profile_id: Number(profile),
+                        monitor: document.getElementById('sn-monitor').value, search_now: document.getElementById('sn-now').checked
+                    })
+                });
+                const d = await res.json().catch(() => ({}));
+                if (res.ok) {
+                    showSnMessage(`Added ${d.title || name}${d.searching ? ` - searching for ${cfg.searchingFor}` : ''}`, false);
+                    if (btn.isConnected) btn.outerHTML = '<span class="text-[10px] font-mono text-emerald-400 shrink-0 px-2">Added</span>';
+                } else {
+                    showSnMessage(d.detail || `Dashboard error ${res.status} - see: journalctl -u dashboard`, true);
+                    if (res.status === 409 && btn.isConnected) btn.outerHTML = `<span class="text-[10px] font-mono text-emerald-400 shrink-0 px-2">In ${cfg.label}</span>`;
+                }
+            } catch (e) {
+                showSnMessage('Request failed - check your connection', true);
+            } finally {
+                snBusy = false;
+                if (btn.isConnected) btn.disabled = false;
+            }
+        }
+
+        function snApplyOptions(app, body) {
+            const rootSel = document.getElementById('sn-root'), profSel = document.getElementById('sn-profile');
+            const prefs = snPrefs()[app] || {};
+            rootSel.innerHTML = (body.root_folders || []).map(r =>
+                `<option value="${escapeHtml(r.path)}">${escapeHtml(r.path)} (${escapeHtml(r.free_gb)} GB free)</option>`).join('');
+            profSel.innerHTML = (body.quality_profiles || []).map(p =>
+                `<option value="${escapeHtml(p.id)}">${escapeHtml(p.name)}</option>`).join('');
+            // Remembered choices apply only while they still exist in the app.
+            if (prefs.root && [...rootSel.options].some(o => o.value === prefs.root)) rootSel.value = prefs.root;
+            if (prefs.profile && [...profSel.options].some(o => o.value === prefs.profile)) profSel.value = prefs.profile;
+        }
+
+        async function snLoadOptions(app) {
+            if (snOptions[app]) { snApplyOptions(app, snOptions[app]); return; }
+            document.getElementById('sn-root').innerHTML = '';
+            document.getElementById('sn-profile').innerHTML = '';
+            try {
+                const res = await fetch(`/api/${app}/options`);
+                const body = await res.json().catch(() => ({}));
+                if (app !== snApp) return;   // switched away while this was loading
+                if (!res.ok) { showSnMessage(body.detail || `Dashboard error ${res.status}`, true, true); return; }
+                snOptions[app] = body;
+                snApplyOptions(app, body);
+            } catch (e) {
+                if (app === snApp) showSnMessage('Could not reach the dashboard', true, true);
+            }
+        }
+
+        function snSetApp(app) {
+            snApp = app;
+            snSeq++;
+            const cfg = SN_APPS[app], prefs = snPrefs()[app] || {};
+            document.querySelectorAll('[data-sn-app]').forEach(b => {
+                const on = b.dataset.snApp === app;
+                b.setAttribute('aria-pressed', String(on));
+                b.className = 'px-2.5 py-1 cursor-pointer ' + (b.dataset.snApp === 'radarr' ? 'border-l border-slate-700 ' : '') +
+                    (on ? 'bg-emerald-600 text-white' : 'bg-slate-900/60 text-slate-400 hover:text-slate-200');
+            });
+            const input = document.getElementById('sn-search'), monitor = document.getElementById('sn-monitor');
+            input.placeholder = `Search for a ${cfg.noun} to add to ${cfg.label}...`;
+            monitor.innerHTML = cfg.monitor.map(([v, t]) => `<option value="${v}">${t}</option>`).join('');
+            if (prefs.monitor && cfg.monitor.some(([v]) => v === prefs.monitor)) monitor.value = prefs.monitor;
+            document.getElementById('sn-now').checked = typeof prefs.now === 'boolean' ? prefs.now : true;
+            document.getElementById('sn-msg').classList.add('hidden');
+            document.getElementById('sn-list').innerHTML = '<div class="text-xs text-slate-500 py-2">Type a name to search</div>';
+            snLoadOptions(app);
+            if (input.value.trim().length >= 2) snSearch();
+        }
+
+        function initAddShow() {
+            const input = document.getElementById('sn-search');
+            if (!input) return;
+            const saved = snPrefs().app;
+            snSetApp(SN_APPS[saved] ? saved : 'sonarr');
+            ['sn-root', 'sn-profile', 'sn-monitor', 'sn-now'].forEach(id => document.getElementById(id).addEventListener('change', snSavePrefs));
+            input.addEventListener('input', () => {
+                clearTimeout(snSearchTimer);
+                snSearchTimer = setTimeout(snSearch, 450);
+            });
+            document.addEventListener('click', (e) => {
+                const tab = e.target.closest('[data-sn-app]');
+                if (tab && tab.dataset.snApp !== snApp) {
+                    snSetApp(tab.dataset.snApp);
+                    const prefs = snPrefs();
+                    prefs.app = snApp;
+                    snStorePrefs(prefs);
+                    return;
+                }
+                const add = e.target.closest('[data-sn-add]');
+                if (add) snAdd(add.dataset.snAdd, add.dataset.snName || 'this title', add);
+            });
+        }
+
+        // --- Download Queue: Sonarr's and Radarr's downloads with live progress from qBittorrent ---
+        const SQ_BAR = { active: 'bg-cyan-500', stalled: 'bg-amber-500', queued: 'bg-slate-500', paused: 'bg-slate-500',
+                         checking: 'bg-indigo-500', done: 'bg-emerald-500', error: 'bg-rose-500' };
+        const SQ_TEXT = { active: 'text-cyan-400', stalled: 'text-amber-400', queued: 'text-slate-400', paused: 'text-slate-400',
+                          checking: 'text-indigo-400', done: 'text-emerald-400', error: 'text-rose-400' };
+
+        function sqRowHtml(it) {
+            const title = [it.title, it.detail].filter(Boolean).join(' · ');
+            const stats = [
+                `<span class="${SQ_TEXT[it.kind] || 'text-slate-400'} font-bold">${escapeHtml(it.state)}</span>`,
+                `${escapeHtml(it.progress.toFixed(1))}%`,
+                it.dl_speed ? `<span class="text-cyan-400">↓ ${escapeHtml(it.dl_speed)}</span>` : '',
+                it.up_speed ? `<span class="text-indigo-400">↑ ${escapeHtml(it.up_speed)}</span>` : '',
+                it.eta ? `ETA ${escapeHtml(it.eta)}` : '',
+                it.in_qb ? `${escapeHtml(it.seeds)} seeds · ${escapeHtml(it.peers)} peers` : '',
+                it.size ? escapeHtml(it.size) : ''
+            ].filter(Boolean).join(' <span class="text-slate-600">|</span> ');
+            const badge = `<span class="text-[9px] font-mono uppercase px-1 py-px rounded bg-slate-700 text-slate-300 shrink-0">${it.app === 'radarr' ? 'Movie' : 'TV'}</span>`;
+            return `<div class="flex items-start gap-3 p-2 rounded-lg bg-slate-900/40 border ${it.warning ? 'border-amber-500/40' : 'border-slate-700/40'}">
+                ${it.poster ? `<img class="cast-poster w-8 h-12 rounded object-cover bg-slate-800 shrink-0" loading="lazy" alt="" src="${escapeHtml(it.poster)}">` : ''}
+                <div class="min-w-0 flex-1 space-y-1">
+                    <div class="flex items-center gap-1.5 min-w-0">${badge}<span class="text-sm text-slate-200 truncate" title="${escapeHtml(title)}">${escapeHtml(title)}</span></div>
+                    <div class="text-[10px] font-mono text-slate-500 truncate" title="${escapeHtml(it.release)}">${escapeHtml(it.release)}</div>
+                    <div class="h-1.5 rounded bg-slate-700/60 overflow-hidden"><div class="h-full ${SQ_BAR[it.kind] || 'bg-slate-500'}" style="width:${Math.min(100, Math.max(0, it.progress))}%"></div></div>
+                    <div class="text-[10px] font-mono text-slate-400 flex flex-wrap gap-x-1.5">${stats}</div>
+                    ${it.message ? `<div class="text-[10px] font-mono text-amber-400 break-words">${escapeHtml(it.message)}</div>` : ''}
+                </div>
+            </div>`;
+        }
+
+        function showSqMessage(text) {
+            const el = document.getElementById('sq-msg');
+            if (!el) return;
+            el.textContent = text || '';
+            el.className = `text-[11px] font-mono break-words text-rose-400${text ? '' : ' hidden'}`;
+        }
+
+        let sqBusy = false;
+        async function loadDownloadQueue(force) {
+            const list = document.getElementById('sq-list');
+            if (!list || sqBusy) return;
+            // Skip the poll while the tab is in the background or the widget is minimized.
+            if (!force && (document.hidden || list.closest('.widget-card').classList.contains('is-collapsed'))) return;
+            sqBusy = true;
+            try {
+                const res = await fetch('/api/queue');
+                const body = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    showSqMessage(body.detail || `Dashboard error ${res.status} - see: journalctl -u dashboard`);
+                    document.getElementById('sq-summary').textContent = 'Unavailable';
+                    return;
+                }
+                const s = body.summary || {};
+                const vpn = document.getElementById('sq-vpn');
+                const vpnUp = (body.vpn || {}).status === 'active';
+                vpn.textContent = vpnUp ? 'VPN on' : 'VPN off';
+                vpn.className = `text-[10px] px-1.5 py-0.5 rounded font-sans font-bold uppercase shrink-0 ${vpnUp ? 'bg-emerald-500/20 text-emerald-400' : 'bg-rose-500/20 text-rose-400'}`;
+                vpn.title = vpnUp ? `Windscribe tunnel up (${(body.vpn || {}).endpoint || '--'})` : 'Windscribe tunnel is down';
+                // One app being unreachable still leaves the other's queue to show; say which one is missing.
+                showSqMessage([...(body.errors || []), ...(body.qb_ok ? [] : ["Can't reach qBittorrent - showing what Sonarr/Radarr know"])].join(' · '));
+                document.getElementById('sq-summary').textContent = s.total
+                    ? `${s.total} in queue · ${s.active} downloading · ${s.dl_speed}${s.warnings ? ` · ${s.warnings} need attention` : ''}`
+                    : 'Queue is empty';
+                const scroll = list.scrollTop;
+                list.innerHTML = (body.items || []).map(sqRowHtml).join('');
+                list.scrollTop = scroll;
+            } catch (e) {
+                showSqMessage('Could not reach the dashboard');
+            } finally {
+                sqBusy = false;
+            }
+        }
+
+        // --- Media Requests: Seerr's pending requests (approve / decline) and the ones handled lately ---
+        const SR_TEXT = { pending: 'text-amber-400', approved: 'text-sky-400', available: 'text-emerald-400', declined: 'text-rose-400' };
+        let srMsgTimer = null, srBusy = false, srLoading = false;
+
+        function srAgo(iso) {
+            const t = Date.parse(iso);
+            if (!t) return '';
+            const mins = Math.max(0, Math.round((Date.now() - t) / 60000));
+            if (mins < 1) return 'just now';
+            if (mins < 60) return `${mins}m ago`;
+            if (mins < 1440) return `${Math.floor(mins / 60)}h ago`;
+            return `${Math.floor(mins / 1440)}d ago`;
+        }
+
+        function showSrMessage(text, isError) {
+            const el = document.getElementById('sr-msg');
+            if (!el) return;
+            el.textContent = text || '';
+            el.className = `text-[11px] font-mono break-words ${isError ? 'text-rose-400' : 'text-emerald-400'}${text ? '' : ' hidden'}`;
+            clearTimeout(srMsgTimer);
+            if (text) srMsgTimer = setTimeout(() => el.classList.add('hidden'), isError ? 9000 : 5000);
+        }
+
+        function srRowHtml(it, pending) {
+            const meta = [it.type === 'movie' ? 'Movie' : 'TV', it.seasons, it.is4k ? '4K' : '', it.year || '', `by ${it.requested_by}`, srAgo(it.created)]
+                .filter(Boolean).join(' · ');
+            const side = pending
+                ? `<div class="flex flex-col gap-1 shrink-0">
+                       <button type="button" class="tv-btn px-3" data-sr-act="approve" data-sr-id="${escapeHtml(it.id)}" data-sr-name="${escapeHtml(it.title)}">Approve</button>
+                       <button type="button" class="tv-btn px-3 text-rose-400" data-sr-act="decline" data-sr-id="${escapeHtml(it.id)}" data-sr-name="${escapeHtml(it.title)}">Decline</button>
+                   </div>`
+                : `<span class="text-[10px] font-mono font-bold shrink-0 text-right ${SR_TEXT[it.kind] || 'text-slate-400'}">${escapeHtml(it.state)}</span>`;
+            return `<div class="flex items-center gap-3 p-2 rounded-lg bg-slate-900/40 border border-slate-700/40">
+                ${it.poster ? `<img class="cast-poster w-8 h-12 rounded object-cover bg-slate-800 shrink-0" loading="lazy" alt="" src="${escapeHtml(it.poster)}">` : ''}
+                <div class="min-w-0 flex-1">
+                    <div class="text-sm text-slate-200 truncate" title="${escapeHtml(it.title)}">${escapeHtml(it.title)}</div>
+                    <div class="text-[10px] font-mono text-slate-500 truncate" title="${escapeHtml(meta)}">${escapeHtml(meta)}</div>
+                </div>
+                ${side}
+            </div>`;
+        }
+
+        async function loadSeerrRequests(force) {
+            const list = document.getElementById('sr-list');
+            if (!list || srLoading) return;
+            if (!force && (document.hidden || list.closest('.widget-card').classList.contains('is-collapsed'))) return;
+            srLoading = true;
+            try {
+                const res = await fetch('/api/seerr/requests');
+                const body = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    showSrMessage(body.detail || `Dashboard error ${res.status} - see: journalctl -u dashboard`, true);
+                    document.getElementById('sr-summary').textContent = 'Unavailable';
+                    list.innerHTML = '';
+                    return;
+                }
+                const c = body.counts || {};
+                document.getElementById('sr-summary').textContent =
+                    `${c.pending || 0} pending · ${c.processing || 0} processing · ${c.available || 0} available · ${c.total || 0} total`;
+                const pending = body.pending || [], recent = body.recent || [];
+                const scroll = list.scrollTop;
+                list.innerHTML =
+                    (pending.length ? pending.map(r => srRowHtml(r, true)).join('') : '<div class="text-xs text-slate-500 py-1">No requests waiting for approval</div>') +
+                    (recent.length ? `<div class="text-[10px] font-mono uppercase tracking-wide text-slate-500 pt-2">Recently handled</div>${recent.map(r => srRowHtml(r, false)).join('')}` : '');
+                list.scrollTop = scroll;
+            } catch (e) {
+                showSrMessage('Could not reach the dashboard', true);
+            } finally {
+                srLoading = false;
+            }
+        }
+
+        async function srAct(id, action, name, btn) {
+            if (srBusy) return;
+            const ask = action === 'approve'
+                ? `Approve "${name}"? Seerr will send it to Radarr/Sonarr to be downloaded.`
+                : `Decline "${name}"? The request is marked declined in Seerr.`;
+            if (!confirm(ask)) return;
+            srBusy = true;
+            btn.disabled = true;
+            try {
+                const res = await fetch(`/api/seerr/request/${encodeURIComponent(id)}`, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ action })
+                });
+                const d = await res.json().catch(() => ({}));
+                if (res.ok) {
+                    showSrMessage(`${action === 'approve' ? 'Approved' : 'Declined'} ${name}`, false);
+                } else {
+                    showSrMessage(d.detail || `Dashboard error ${res.status} - see: journalctl -u dashboard`, true);
+                }
+            } catch (e) {
+                showSrMessage('Request failed - check your connection', true);
+            } finally {
+                srBusy = false;
+                if (btn.isConnected) btn.disabled = false;
+                srLoading = false;
+                loadSeerrRequests(true);
+            }
+        }
+
+        document.addEventListener('click', (e) => {
+            const b = e.target.closest('[data-sr-act]');
+            if (b) srAct(b.dataset.srId, b.dataset.srAct, b.dataset.srName || 'this request', b);
+        });
+
+        // --- Health banner: Sonarr / Radarr / Prowlarr / Seerr health, and torrents running while the VPN is down ---
+        let healthBusy = false;
+        async function loadHealthBanner() {
+            const el = document.getElementById('health-banner');
+            if (!el || healthBusy || document.hidden) return;
+            healthBusy = true;
+            try {
+                const res = await fetch('/api/arr/health');
+                if (!res.ok) { el.classList.add('hidden'); return; }
+                const items = (await res.json()).items || [];
+                if (!items.length) { el.classList.add('hidden'); return; }
+                const hasError = items.some(i => i.level === 'error');
+                el.className = 'mb-4 sm:mb-6 rounded-xl border px-4 py-3 text-xs font-mono space-y-1.5 ' +
+                    (hasError ? 'border-rose-500/40 bg-rose-500/10 text-rose-300' : 'border-amber-500/40 bg-amber-500/10 text-amber-300');
+                el.innerHTML = items.map(i => `<div class="flex flex-wrap gap-x-2 items-baseline">
+                    <i data-lucide="${i.level === 'error' ? 'octagon-alert' : 'triangle-alert'}" class="w-3.5 h-3.5 shrink-0 self-center"></i>
+                    <span class="font-bold shrink-0">${escapeHtml(i.source)}</span>
+                    <span class="break-words min-w-0">${escapeHtml(i.message)}</span>
+                    ${i.url ? `<a href="${escapeHtml(i.url)}" target="_blank" rel="noopener noreferrer" class="underline shrink-0">details</a>` : ''}
+                </div>`).join('');
+                lucide.createIcons();
+            } catch (e) {
+                el.classList.add('hidden');   // a dashboard hiccup isn't a Sonarr problem
+            } finally {
+                healthBusy = false;
+            }
+        }
+
+        // --- Upcoming Episodes: Sonarr's calendar, grouped by day in this browser's time zone ---
+        function calDayKey(d) { return d.toLocaleDateString('en-CA'); }   // YYYY-MM-DD, local
+        function calDayLabel(key) {
+            const today = new Date(), tomorrow = new Date(), yesterday = new Date();
+            tomorrow.setDate(today.getDate() + 1);
+            yesterday.setDate(today.getDate() - 1);
+            if (key === calDayKey(today)) return 'Today';
+            if (key === calDayKey(tomorrow)) return 'Tomorrow';
+            if (key === calDayKey(yesterday)) return 'Yesterday';
+            const [y, m, d] = key.split('-').map(Number);
+            return new Date(y, m - 1, d).toLocaleDateString(undefined, { weekday: 'long', month: 'short', day: 'numeric' });
+        }
+
+        function calRowHtml(it) {
+            const at = new Date(it.air_utc);
+            const time = at.toLocaleTimeString(undefined, { hour: 'numeric', minute: '2-digit' });
+            const status = it.has_file ? '<span class="text-emerald-400">Downloaded</span>'
+                : it.aired ? '<span class="text-amber-400">Not downloaded</span>'
+                : `<span class="text-slate-400">${escapeHtml(time)}</span>`;
+            const poster = it.series_id ? `/api/sonarr/poster?series_id=${encodeURIComponent(it.series_id)}` : '';
+            return `<div class="flex items-center gap-3 p-2 rounded-lg bg-slate-900/40 border border-slate-700/40">
+                ${poster ? `<img class="cast-poster w-8 h-12 rounded object-cover bg-slate-800 shrink-0" loading="lazy" alt="" src="${poster}">` : ''}
+                <div class="min-w-0 flex-1">
+                    <div class="text-sm text-slate-200 truncate">${escapeHtml(it.series)}</div>
+                    <div class="text-[10px] font-mono text-slate-500 truncate">${escapeHtml([it.label, it.title].filter(Boolean).join(' · '))}</div>
+                </div>
+                <div class="text-[10px] font-mono shrink-0 text-right">${it.has_file || it.aired ? escapeHtml(time) + '<br>' : ''}${status}</div>
+            </div>`;
+        }
+
+        let calBusy = false;
+        async function loadCalendar(force) {
+            const list = document.getElementById('cal-list');
+            if (!list || calBusy) return;
+            if (!force && (document.hidden || list.closest('.widget-card').classList.contains('is-collapsed'))) return;
+            calBusy = true;
+            const msg = document.getElementById('cal-msg');
+            try {
+                const res = await fetch('/api/sonarr/calendar?days=7');
+                const body = await res.json().catch(() => ({}));
+                if (!res.ok) {
+                    msg.textContent = body.detail || `Dashboard error ${res.status} - see: journalctl -u dashboard`;
+                    msg.classList.remove('hidden');
+                    list.innerHTML = '';
+                    return;
+                }
+                msg.classList.add('hidden');
+                const days = new Map();
+                for (const it of body.items || []) {
+                    const key = calDayKey(new Date(it.air_utc));
+                    if (!days.has(key)) days.set(key, []);
+                    days.get(key).push(it);
+                }
+                list.innerHTML = days.size
+                    ? [...days].map(([key, rows]) => `<div class="space-y-2">
+                        <div class="text-[10px] font-mono uppercase tracking-wide text-slate-500">${escapeHtml(calDayLabel(key))}</div>
+                        ${rows.map(calRowHtml).join('')}</div>`).join('')
+                    : '<div class="text-xs text-slate-500 py-2">Nothing airing in the next 7 days</div>';
+            } catch (e) {
+                msg.textContent = 'Could not reach the dashboard';
+                msg.classList.remove('hidden');
+            } finally {
+                calBusy = false;
+            }
+        }
+
+
+        // --- Minimizable widgets + mobile ordering ---
+        // Runs once at load and enhances every .widget-card in place: the content under the
+        // heading is moved (not cloned) into a .widget-body wrapper, so every element id and
+        // reference the polling functions use keeps working while a widget is collapsed.
+        const COLLAPSE_KEY = 'dashboard.collapsedWidgets';
+        const isMobileLayout = () => window.matchMedia('(max-width: 1023px)').matches;
+
+        // Mobile stacking order (desktop keeps its three-column layout). Lower = higher on the page.
+        const MOBILE_ORDER = [
+            'active-streams', 'tv-remote', 'open-on-tv', 'add-media', 'media-requests',
+            'bittorrent-engine', 'download-queue', 'upcoming-episodes', 'media-integrity'
+        ];
+        // On a phone these start open the first time; everything else starts minimized.
+        const MOBILE_DEFAULT_OPEN = new Set(['active-streams', 'tv-remote']);
+
+        const CHEVRON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
+
+        function loadCollapsedState() {
+            try { return JSON.parse(localStorage.getItem(COLLAPSE_KEY)) || {}; } catch (e) { return {}; }
+        }
+        function saveCollapsedState(state) {
+            try { localStorage.setItem(COLLAPSE_KEY, JSON.stringify(state)); } catch (e) { /* private mode etc. */ }
+        }
+
+        function initWidgetCards() {
+            const state = loadCollapsedState();
+            const cards = Array.from(document.querySelectorAll('.widget-card'));
+            const used = new Set();
+
+            cards.forEach(card => {
+                const head = card.firstElementChild;
+                if (!head) return;
+                const title = head.querySelector('h2, h3') || head;
+                // Name the widget from its heading text only, ignoring status badges inside it (those have ids).
+                const titleClone = title.cloneNode(true);
+                titleClone.querySelectorAll('[id]').forEach(n => n.remove());
+                let id = (titleClone.textContent || 'widget').trim().toLowerCase().replace(/[^a-z0-9]+/g, '-').replace(/^-|-$/g, '') || 'widget';
+                while (used.has(id)) id += '-2';
+                used.add(id);
+                card.dataset.widget = id;
+
+                const orderIdx = MOBILE_ORDER.indexOf(id);
+                if (orderIdx >= 0) card.style.setProperty('--m-order', orderIdx + 1);
+
+                // Everything after the header goes into the collapsible body.
+                const body = document.createElement('div');
+                body.className = 'widget-body';
+                while (head.nextSibling) body.appendChild(head.nextSibling);
+                card.appendChild(body);
+
+                const btn = document.createElement('button');
+                btn.type = 'button';
+                btn.className = 'widget-toggle';
+                btn.innerHTML = CHEVRON_SVG;
+                title.insertBefore(btn, title.firstChild);
+                title.classList.add('widget-head');
+
+                const apply = (collapsed) => {
+                    card.classList.toggle('is-collapsed', collapsed);
+                    btn.setAttribute('aria-expanded', String(!collapsed));
+                    btn.setAttribute('aria-label', (collapsed ? 'Expand ' : 'Minimize ') + id.replace(/-/g, ' '));
+                };
+                card._applyCollapsed = apply;
+
+                // Saved choice wins; otherwise phones start minimized (except the few above).
+                const saved = state[id];
+                apply(typeof saved === 'boolean' ? saved : (isMobileLayout() && !MOBILE_DEFAULT_OPEN.has(id)));
+
+                title.addEventListener('click', (e) => {
+                    if (e.target.closest('a, select, input')) return;
+                    setWidgetCollapsed(card, !card.classList.contains('is-collapsed'));
+                });
+            });
+            updateCollapseAllLabel();
+        }
+
+        function setWidgetCollapsed(card, collapsed, skipSave) {
+            card._applyCollapsed(collapsed);
+            if (!skipSave) {
+                const state = loadCollapsedState();
+                state[card.dataset.widget] = collapsed;
+                saveCollapsedState(state);
+            }
+            if (!collapsed) {
+                // Charts size themselves from their container; nudge them once it is visible again.
+                if (typeof metricsChart !== 'undefined') metricsChart.resize();
+                if (typeof ioChart !== 'undefined') ioChart.resize();
+            }
+            updateCollapseAllLabel();
+        }
+
+        function updateCollapseAllLabel() {
+            const cards = document.querySelectorAll('.widget-card[data-widget]');
+            const allCollapsed = cards.length > 0 && Array.from(cards).every(c => c.classList.contains('is-collapsed'));
+            const label = document.getElementById('collapse-all-label');
+            if (label) label.innerText = allCollapsed ? 'Expand all' : 'Collapse all';
+        }
+
+        document.getElementById('collapse-all-btn').addEventListener('click', () => {
+            const cards = Array.from(document.querySelectorAll('.widget-card[data-widget]'));
+            const collapse = !cards.every(c => c.classList.contains('is-collapsed'));
+            const state = loadCollapsedState();
+            cards.forEach(c => { setWidgetCollapsed(c, collapse, true); state[c.dataset.widget] = collapse; });
+            saveCollapsedState(state);
+        });
+
+        initWidgetCards();
+
+        updateMediaMetrics();
+        setInterval(updateMediaMetrics, 2000);
+        updateMediaWidget();
+        updateTvStatus();
+        setInterval(updateTvStatus, 5000);
+        initCast();
+        initAddShow();
+        loadDownloadQueue(true);
+        setInterval(loadDownloadQueue, 5000);
+        loadSeerrRequests(true);
+        setInterval(loadSeerrRequests, 15000);
+        loadCalendar(true);
+        setInterval(loadCalendar, 300000);
+        loadHealthBanner();
+        setInterval(loadHealthBanner, 30000);
+        lucide.createIcons();
+    </script>
+</body>
+</html>

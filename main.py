@@ -1,15 +1,20 @@
 import asyncio
 import collections
+import contextlib
+import datetime
+import html
 import json
 import os
 import secrets
+import shutil
 import signal
 import tempfile
 import time
-from typing import Dict, Any, List, Literal
-from fastapi import FastAPI, HTTPException, BackgroundTasks, APIRouter, Depends
+import traceback
+from typing import Dict, Any, List, Literal, Optional
+from fastapi import FastAPI, HTTPException, BackgroundTasks, Depends
 from fastapi.security import HTTPBasic, HTTPBasicCredentials
-from fastapi.responses import FileResponse, Response
+from fastapi.responses import HTMLResponse, Response
 from pydantic import BaseModel
 from dotenv import load_dotenv
 import httpx
@@ -18,6 +23,11 @@ import re
 import ipaddress
 
 load_dotenv()  # reads .env in the working directory, if present
+
+# --- Dashboard name ---
+# Shown in the page title and heading ("<name> Dashboard") and as the TV Remote's name on the TV.
+# Set DASHBOARD_NAME in .env; whitespace is tidied and it is capped so a typo can't wreck the header.
+DASHBOARD_NAME = " ".join(os.environ.get("DASHBOARD_NAME", "").split())[:40] or "Server"
 
 # --- Auth ---
 # Every route in this app is gated behind HTTP Basic Auth (see the
@@ -56,8 +66,7 @@ def verify_credentials(credentials: HTTPBasicCredentials = Depends(security)) ->
         )
     return credentials.username
 
-app = FastAPI(title="GreenPlanet Server Engine", dependencies=[Depends(verify_credentials)])
-router = APIRouter()
+app = FastAPI(title=f"{DASHBOARD_NAME} Server Engine", dependencies=[Depends(verify_credentials)])
 
 # No CORS middleware: the frontend is served by this same app (same origin),
 # so cross-origin access isn't needed. This matters more than usual here
@@ -172,9 +181,9 @@ SERVICES_TO_MONITOR = [
     "smbd"
 ]
 
-# windscribe-switch (github location: /usr/local/bin/windscribe-switch) —
-# a separately-maintained bash script that switches Windscribe WireGuard
-# locations via a shared template + per-location .env files, with handshake
+# windscribe-switch (source: ./windscribe-switch in this repo, installed at
+# /usr/local/bin/windscribe-switch) — a bash script that switches Windscribe
+# WireGuard locations via a shared template + per-location .conf/.env files, with handshake
 # verification and auto-revert on failure. This app shells out to it; it
 # does not reimplement any of that logic.
 WINDSCRIBE_SWITCH_BIN = "/usr/local/bin/windscribe-switch"
@@ -318,6 +327,13 @@ class PackageOperation(BaseModel):
 # Config Details — populated from environment variables (see .env.example)
 JELLYFIN_URL = os.environ.get("JELLYFIN_URL", "http://192.168.1.10:8096")
 JELLYFIN_API_KEY = os.environ.get("JELLYFIN_API_KEY", "")
+
+def _jf_headers(accept_json: bool = True) -> Dict[str, str]:
+    """Auth header for every Jellyfin call; JSON endpoints also ask for a JSON reply."""
+    headers = {"Authorization": f'MediaBrowser Token="{JELLYFIN_API_KEY}"'}
+    if accept_json:
+        headers["Accept"] = "application/json"
+    return headers
 PIHOLE_URL = os.environ.get("PIHOLE_URL", "http://192.168.1.10/api")
 PIHOLE_PASSWORD = os.environ.get("PIHOLE_PASSWORD", "")
 QBITTORRENT_URL = os.environ.get("QBITTORRENT_URL", "http://192.168.1.10:8080")
@@ -358,14 +374,25 @@ class SubtitleToggleRequest(BaseModel):
 class WindscribeSwitchRequest(BaseModel):
     location: str
 
+def _render_page(filename: str) -> HTMLResponse:
+    # Pages are read on every request (so edits show up without a restart) and the
+    # {{DASHBOARD_NAME}} placeholders are filled in, HTML-escaped.
+    for html_path in (os.path.join(os.path.dirname(__file__), filename), filename):
+        if os.path.exists(html_path):
+            with open(html_path, encoding="utf-8") as f:
+                page = f.read().replace("{{DASHBOARD_NAME}}", html.escape(DASHBOARD_NAME))
+            return HTMLResponse(page)
+    raise HTTPException(status_code=404, detail=f"{filename} file not found.")
+
 @app.get("/")
 async def serve_dashboard_frontend():
-    html_path = os.path.join(os.path.dirname(__file__), "index.html")
-    if os.path.exists(html_path):
-        return FileResponse(html_path)
-    elif os.path.exists("index.html"):
-        return FileResponse("index.html")
-    raise HTTPException(status_code=404, detail="index.html file not found.")
+    return _render_page("index.html")
+
+# The Media page (Jellyfin, TV remote, Sonarr/Radarr/Seerr, downloads, media integrity).
+@app.get("/media")
+@app.get("/media.html")
+async def serve_media_frontend():
+    return _render_page("media.html")
 
 # --- LIVE SYSTEM UTILITIES ---
 
@@ -691,7 +718,7 @@ def lookup_smart(base_drive: str) -> Dict[str, Any]:
     """Find cached SMART data for a whole-disk device. smartctl names NVMe
     devices by controller (/dev/nvme0) while /proc/mounts and sysfs use the
     namespace (/dev/nvme0n1), so try both."""
-    empty = {"healthy": None, "temperature": None, "life": None}
+    empty = {"healthy": None, "temperature": None, "life": None, "bad_sectors": None}
     if base_drive in disk_smart_cache:
         return disk_smart_cache[base_drive]
     m = re.match(r"^(/dev/nvme\d+)n\d+$", base_drive)
@@ -784,7 +811,7 @@ async def get_service_main_pids() -> Dict[int, str]:
 def format_speed(bytes_per_sec: float) -> str:
     if bytes_per_sec < 1024:
         return f"{bytes_per_sec:.0f} B/s"
-    elif bytes_per_sec < 1024 * 1024:
+    if bytes_per_sec < 1024 * 1024:
         return f"{bytes_per_sec / 1024:.1f} KB/s"
     return f"{bytes_per_sec / (1024 * 1024):.1f} MB/s"
 
@@ -904,10 +931,8 @@ async def update_external_requests_map_loop():
                         {d["domain"]: d["count"] for d in res.json().get("domains", [])}
                         if res.status_code == 200 else {}
                     )
-                    try:
+                    with contextlib.suppress(Exception):
                         await client.delete(f"{PIHOLE_URL}/auth", headers={"X-FTL-SID": sid})
-                    except Exception:
-                        pass
                 else:
                     top_domains = {}
 
@@ -922,7 +947,7 @@ async def update_external_requests_map_loop():
             # single slowest lookup.
             domains = list(domain_hits.keys())
             resolved = await asyncio.gather(*(resolve_domain_to_ip(d) for d in domains))
-            domain_to_ip = {d: ip for d, ip in zip(domains, resolved) if ip}
+            domain_to_ip = {d: ip for d, ip in zip(domains, resolved, strict=True) if ip}
 
             if domain_to_ip:
                 geo = await geolocate_ips(list(set(domain_to_ip.values())))
@@ -950,20 +975,136 @@ async def update_external_requests_map_loop():
 
         await asyncio.sleep(GEOMAP_POLL_INTERVAL)
 
+# Tried in order; the first one that returns a valid IP address wins. A single
+# provider is a single point of failure (rate limits, blocked by DNS filtering,
+# provider outage), which is what used to leave the widget on "Unavailable".
+PUBLIC_IP_PROVIDERS = [
+    "https://api.ipify.org",
+    "https://icanhazip.com",
+    "https://ifconfig.me/ip",
+    "https://checkip.amazonaws.com",
+]
+public_ip_last_error: str = ""
+
 async def fetch_public_ip() -> str:
     """Fetches the current public IP on demand — no longer runs on a timer.
-    Called only when the frontend's Refresh button is clicked."""
-    global public_ip_cache
-    try:
-        async with httpx.AsyncClient(timeout=5.0) as client:
-            res = await client.get("https://api.ipify.org?format=json")
-            if res.status_code == 200:
-                public_ip_cache = res.json().get("ip", "Unknown")
-            else:
-                public_ip_cache = "Unavailable"
-    except Exception:
-        public_ip_cache = "Unavailable"
+    Called only when the frontend's Refresh button is clicked. Tries each
+    provider in PUBLIC_IP_PROVIDERS; on total failure returns "Unavailable" and
+    records why in public_ip_last_error."""
+    global public_ip_cache, public_ip_last_error
+    errors: List[str] = []
+    async with httpx.AsyncClient(timeout=6.0, follow_redirects=True) as client:
+        for url in PUBLIC_IP_PROVIDERS:
+            host = url.split("/")[2]
+            try:
+                res = await client.get(url, headers={"Accept": "text/plain", "User-Agent": "curl/8"})
+                res.raise_for_status()
+                candidate = res.text.strip()
+                ipaddress.ip_address(candidate)   # reject HTML error pages / garbage
+                public_ip_cache = candidate
+                public_ip_last_error = ""
+                return public_ip_cache
+            except httpx.HTTPStatusError as e:
+                errors.append(f"{host}: HTTP {e.response.status_code}")
+            except ValueError:
+                errors.append(f"{host}: unexpected response")
+            except Exception as e:
+                errors.append(f"{host}: {type(e).__name__}{(': ' + str(e)) if str(e) else ''}")
+    public_ip_last_error = "; ".join(errors)
+    print(f"[Public IP] all providers failed — {public_ip_last_error}")
+    public_ip_cache = "Unavailable"
     return public_ip_cache
+
+# --- ON-DEMAND SPEED TEST (Public IP widget) ---
+# Dependency-free: measures through whatever route the server's traffic takes
+# right now (so with the Windscribe tunnel up, it measures the VPN), using
+# Cloudflare's public speed-test endpoints. Never runs on a timer — it uses real
+# bandwidth, so it only runs when the Run test button is clicked.
+SPEEDTEST_DOWN_URL = "https://speed.cloudflare.com/__down"
+SPEEDTEST_UP_URL = "https://speed.cloudflare.com/__up"
+SPEEDTEST_DOWN_SECONDS = 8.0
+SPEEDTEST_UP_SECONDS = 6.0
+SPEEDTEST_WARMUP_SECONDS = 1.5   # TCP slow-start ramp-up is excluded from the download figure
+SPEEDTEST_STREAMS = 4
+SPEEDTEST_UP_CHUNK = b"\0" * (2 * 1024 * 1024)
+
+speedtest_lock = asyncio.Lock()
+speedtest_last_result: Optional[Dict[str, Any]] = None
+
+async def _speedtest_latency(client: httpx.AsyncClient) -> Dict[str, float]:
+    samples: List[float] = []
+    for _ in range(7):
+        t0 = time.perf_counter()
+        res = await client.get(SPEEDTEST_DOWN_URL, params={"bytes": 0})
+        res.raise_for_status()
+        samples.append((time.perf_counter() - t0) * 1000.0)
+    samples = samples[1:]   # the first request pays the DNS + TLS handshake
+    diffs = [abs(a - b) for a, b in zip(samples, samples[1:])]
+    return {"ping_ms": min(samples), "jitter_ms": sum(diffs) / len(diffs)}
+
+async def _speedtest_download(client: httpx.AsyncClient) -> float:
+    start = time.perf_counter()
+    deadline = start + SPEEDTEST_DOWN_SECONDS
+    total = 0
+    mark: Optional[tuple] = None   # (time, bytes) once the warm-up window has passed
+
+    async def worker():
+        nonlocal total, mark
+        while time.perf_counter() < deadline:
+            async with client.stream("GET", SPEEDTEST_DOWN_URL, params={"bytes": 25_000_000}) as res:
+                res.raise_for_status()
+                async for chunk in res.aiter_bytes(65536):
+                    total += len(chunk)
+                    now = time.perf_counter()
+                    if mark is None and now - start >= SPEEDTEST_WARMUP_SECONDS:
+                        mark = (now, total)
+                    if now >= deadline:
+                        return
+
+    await asyncio.gather(*(worker() for _ in range(SPEEDTEST_STREAMS)))
+    end = time.perf_counter()
+    if mark is not None and end - mark[0] > 0.5:
+        elapsed, nbytes = end - mark[0], total - mark[1]
+    else:
+        elapsed, nbytes = end - start, total
+    if nbytes <= 0 or elapsed <= 0:
+        raise RuntimeError("download returned no data")
+    return nbytes * 8 / elapsed / 1e6
+
+async def _speedtest_upload(client: httpx.AsyncClient) -> float:
+    start = time.perf_counter()
+    deadline = start + SPEEDTEST_UP_SECONDS
+    total = 0
+    last_done = start
+
+    async def worker():
+        nonlocal total, last_done
+        while time.perf_counter() < deadline:
+            res = await client.post(SPEEDTEST_UP_URL, content=SPEEDTEST_UP_CHUNK)
+            res.raise_for_status()
+            total += len(SPEEDTEST_UP_CHUNK)   # count only fully completed uploads
+            last_done = time.perf_counter()
+
+    await asyncio.gather(*(worker() for _ in range(SPEEDTEST_STREAMS)))
+    elapsed = last_done - start
+    if total <= 0 or elapsed <= 0:
+        raise RuntimeError("upload completed no data")
+    return total * 8 / elapsed / 1e6
+
+async def run_speedtest() -> Dict[str, Any]:
+    global speedtest_last_result
+    async with httpx.AsyncClient(timeout=httpx.Timeout(15.0), follow_redirects=True) as client:
+        latency = await _speedtest_latency(client)
+        down = await _speedtest_download(client)
+        up = await _speedtest_upload(client)
+    speedtest_last_result = {
+        "download_mbps": round(down, 1),
+        "upload_mbps": round(up, 1),
+        "ping_ms": round(latency["ping_ms"], 1),
+        "jitter_ms": round(latency["jitter_ms"], 1),
+        "tested_at": time.strftime("%Y-%m-%d %H:%M"),
+    }
+    return speedtest_last_result
 
 VIRTUAL_IFACE_PREFIXES = ("lo", "docker", "veth", "br-", "virbr", "tailscale", "wg", "tun", "tap", "zt", "ppp", "ifb")
 
@@ -997,7 +1138,7 @@ async def update_network_speeds_loop():
     
     def format_bytes(bytes_val):
         if bytes_val < 1024: return f"{bytes_val} B/s"
-        elif bytes_val < 1024 * 1024: return f"{bytes_val/1024:.1f} KB/s"
+        if bytes_val < 1024 * 1024: return f"{bytes_val/1024:.1f} KB/s"
         return f"{bytes_val/(1024*1024):.1f} MB/s"
 
     while True:
@@ -1086,15 +1227,24 @@ SMART_LIFE_ATTR_NAMES = (
 # awake forever. A skipped drive keeps its last known SMART values.
 SMART_SKIP_STANDBY = True
 
+# Spinning disks have no "life remaining" attribute. The usual health signal for
+# them is the raw count of sectors that have gone (or are going) bad:
+#   5   Reallocated_Sector_Ct   - sectors already remapped to spares
+#   197 Current_Pending_Sector  - unstable sectors waiting to be remapped
+#   198 Offline_Uncorrectable   - sectors that failed an offline scan
+SMART_BAD_SECTOR_ATTR_IDS = (5, 197, 198)
+
 def parse_smart_json(drive_info: Dict[str, Any]) -> Dict[str, Any]:
-    """Turn smartctl's JSON into {healthy, temperature, life}. Any field the
-    drive doesn't report stays None (shown as N/A / -- in the UI) rather than
-    defaulting to a made-up good value."""
+    """Turn smartctl's JSON into {healthy, temperature, life, bad_sectors}. Any
+    field the drive doesn't report stays None (shown as N/A / -- in the UI)
+    rather than defaulting to a made-up good value. `life` is SSD wear;
+    `bad_sectors` is the HDD equivalent (None for drives that don't report it)."""
     status = drive_info.get("smart_status")
     healthy = status.get("passed") if isinstance(status, dict) else None
 
     temp = (drive_info.get("temperature") or {}).get("current")
     life = None
+    bad_sectors = None
 
     nvme_log = drive_info.get("nvme_smart_health_information_log")
     if nvme_log:
@@ -1117,9 +1267,14 @@ def parse_smart_json(drive_info: Dict[str, Any]) -> Dict[str, Any]:
                     if attr.get("id") == life_id:
                         life = attr.get("value")
                         break
+        for attr in attr_table:
+            if attr.get("id") in SMART_BAD_SECTOR_ATTR_IDS:
+                raw = (attr.get("raw") or {}).get("value")
+                if isinstance(raw, (int, float)):
+                    bad_sectors = (bad_sectors or 0) + int(raw)
     if isinstance(life, (int, float)):
         life = max(0, min(100, life))
-    return {"healthy": healthy, "temperature": temp, "life": life}
+    return {"healthy": healthy, "temperature": temp, "life": life, "bad_sectors": bad_sectors}
 
 async def run_smartctl(dev: str, dtype: str = None):
     args = ["sudo", "-n", "smartctl", "-j", "-a"]
@@ -1269,7 +1424,7 @@ async def update_service_telemetry_loop():
             # matching the original per-request behavior)
             jf_version = "v--"
             jf_playing = []
-            headers = {"Authorization": f'MediaBrowser Token="{JELLYFIN_API_KEY}"', "Accept": "application/json"}
+            headers = _jf_headers()
             async with httpx.AsyncClient(timeout=1.5) as client:
                 try:
                     system_info_res = await client.get(f"{JELLYFIN_URL}/System/Info", headers=headers)
@@ -1403,6 +1558,7 @@ async def startup_event():
     asyncio.create_task(update_pihole_versions_loop())
     asyncio.create_task(update_service_telemetry_loop())
     asyncio.create_task(update_external_requests_map_loop())
+    _tv_start_all()
 
 # --- ENDPOINTS ---
 
@@ -1430,7 +1586,7 @@ async def jellyfin_poster(item_id: str):
     # else so the path segment can't be steered at other Jellyfin endpoints.
     if not re.fullmatch(r"[0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}", item_id):
         raise HTTPException(status_code=400, detail="Invalid item id")
-    headers = {"Authorization": f'MediaBrowser Token="{JELLYFIN_API_KEY}"'}
+    headers = _jf_headers(accept_json=False)
     try:
         async with httpx.AsyncClient(timeout=5.0) as client:
             res = await client.get(
@@ -1438,7 +1594,7 @@ async def jellyfin_poster(item_id: str):
                 params={"maxHeight": 120}, headers=headers,
             )
     except httpx.HTTPError:
-        raise HTTPException(status_code=502, detail="Jellyfin unreachable")
+        raise HTTPException(status_code=502, detail="Jellyfin unreachable") from None
     ctype = res.headers.get("content-type", "")
     if res.status_code == 404:
         raise HTTPException(status_code=404, detail="No poster")
@@ -1451,10 +1607,7 @@ async def jellyfin_poster(item_id: str):
 
 @app.post("/api/jellyfin/subtitles/toggle")
 async def toggle_active_subtitles(payload: SubtitleToggleRequest):
-    headers = {
-        "Authorization": f'MediaBrowser Token="{JELLYFIN_API_KEY}"',
-        "Accept": "application/json"
-    }
+    headers = _jf_headers()
     
     async with httpx.AsyncClient() as client:
         try:
@@ -1509,7 +1662,7 @@ async def toggle_active_subtitles(payload: SubtitleToggleRequest):
             return {"status": "success", "message": f"English subtitles {state_msg}."}
             
         except Exception as e:
-            raise HTTPException(status_code=500, detail=f"Jellyfin subtitle toggle error: {str(e)}")
+            raise HTTPException(status_code=500, detail=f"Jellyfin subtitle toggle error: {str(e)}") from None
 
 @app.get("/api/dashboard/metrics")
 async def get_dashboard_metrics():
@@ -1594,7 +1747,7 @@ async def control_unmount(payload: UnmountRequest):
     try:
         current = {m["mount_point"]: m for m in read_mounts()}
     except Exception as e:
-        raise HTTPException(status_code=500, detail=f"Could not read mounts: {e}")
+        raise HTTPException(status_code=500, detail=f"Could not read mounts: {e}") from None
     if payload.mount_point not in current:
         raise HTTPException(status_code=404, detail="That drive is not currently mounted")
     if payload.mount_point in PROTECTED_MOUNTS:
@@ -1614,7 +1767,7 @@ async def control_unmount(payload: UnmountRequest):
             _, stderr = await asyncio.wait_for(proc.communicate(), timeout=UNMOUNT_TIMEOUT)
         except asyncio.TimeoutError:
             proc.kill()
-            raise HTTPException(status_code=504, detail="Unmount timed out — check the server directly")
+            raise HTTPException(status_code=504, detail="Unmount timed out — check the server directly") from None
     if proc.returncode != 0:
         msg = stderr.decode(errors="replace").strip() or f"umount exited with code {proc.returncode}"
         raise HTTPException(status_code=409, detail=msg)
@@ -1637,7 +1790,7 @@ async def control_mount_all():
             out, err = await asyncio.wait_for(proc.communicate(), timeout=MOUNT_ALL_TIMEOUT)
         except asyncio.TimeoutError:
             proc.kill()
-            raise HTTPException(status_code=504, detail="Mount timed out — check the server directly")
+            raise HTTPException(status_code=504, detail="Mount timed out — check the server directly") from None
     msg = "\n".join(t for t in (out.decode(errors="replace").strip(), err.decode(errors="replace").strip()) if t)
     if proc.returncode == 0:
         return {"status": "success", "message": msg}
@@ -1650,16 +1803,34 @@ async def get_public_ip():
     """On-demand only — no background polling. Called when the user clicks
     Refresh in the Public IP widget."""
     ip = await fetch_public_ip()
-    return {"public_ip": ip, "checked_at": time.strftime("%H:%M:%S")}
+    return {"public_ip": ip, "checked_at": time.strftime("%H:%M:%S"), "error": public_ip_last_error or None}
+
+@app.get("/api/network/speedtest")
+async def get_speedtest_last():
+    """Last speed-test result (in memory, lost on restart) — never starts a test."""
+    return {"result": speedtest_last_result, "running": speedtest_lock.locked()}
+
+@app.post("/api/network/speedtest")
+async def post_speedtest():
+    """Runs a ~20s speed test and returns the result. One at a time."""
+    if speedtest_lock.locked():
+        raise HTTPException(status_code=409, detail="A speed test is already running")
+    async with speedtest_lock:
+        try:
+            result = await run_speedtest()
+        except Exception as e:
+            print(f"[Speedtest Exception]: {e!r}")
+            raise HTTPException(status_code=502, detail="Speed test failed — couldn't reach speed.cloudflare.com")
+    return {"result": result, "running": False}
 
 @app.get("/api/windscribe/locations")
 async def get_windscribe_locations():
     try:
         _, output = await run_windscribe_switch("list", timeout=10.0)
     except asyncio.TimeoutError:
-        raise HTTPException(status_code=504, detail="windscribe-switch list timed out")
+        raise HTTPException(status_code=504, detail="windscribe-switch list timed out") from None
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from None
 
     locations = []
     for line in output.splitlines():
@@ -1674,9 +1845,9 @@ async def get_windscribe_status():
     try:
         _, output = await run_windscribe_switch("status", timeout=10.0)
     except asyncio.TimeoutError:
-        raise HTTPException(status_code=504, detail="windscribe-switch status timed out")
+        raise HTTPException(status_code=504, detail="windscribe-switch status timed out") from None
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from None
 
     active_location = None
     interface_up = False
@@ -1707,9 +1878,9 @@ async def switch_windscribe_location(payload: WindscribeSwitchRequest):
         raise HTTPException(
             status_code=504,
             detail="Switch timed out — the tunnel may be in an unknown state. Check the server directly."
-        )
+        ) from None
     except Exception as e:
-        raise HTTPException(status_code=500, detail=str(e))
+        raise HTTPException(status_code=500, detail=str(e)) from None
 
     reverted = "Auto-reverting" in output or "Reverted." in output
     succeeded = returncode == 0 and "Handshake confirmed" in output and not reverted
@@ -1731,17 +1902,47 @@ async def get_services():
     # two separate overlapping timers.
     return {service: service_status_cache.get(service, "inactive") for service in SERVICES_TO_MONITOR}
 
+SERVICE_ACTION_TIMEOUT = 45.0   # seconds; `systemctl restart` blocks until the unit is up (or has failed)
+
 @app.post("/api/control/service")
 async def control_service(payload: ServiceAction):
+    """Runs systemctl and WAITS for it, so the caller gets the real outcome (it
+    used to fire-and-forget and always answer "success"). On success the
+    service's entry in service_status_cache is refreshed immediately instead of
+    waiting for the next telemetry-loop pass, so the UI doesn't show stale state."""
     if payload.action not in ("start", "stop", "restart"):
         raise HTTPException(status_code=400, detail="action must be 'start', 'stop', or 'restart'")
-    if payload.service in SERVICES_TO_MONITOR:
-        try:
-            await asyncio.create_subprocess_exec("sudo", "systemctl", payload.action, payload.service)
-            return {"status": "success"}
-        except Exception as e:
-            raise HTTPException(status_code=500, detail=str(e))
-    raise HTTPException(status_code=404, detail="Service not found")
+    if payload.service not in SERVICES_TO_MONITOR:
+        raise HTTPException(status_code=404, detail="Service not found")
+
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "sudo", "-n", "systemctl", payload.action, payload.service,
+            stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE,
+        )
+    except Exception as e:
+        raise HTTPException(status_code=500, detail=f"Could not run systemctl: {e}") from None
+
+    try:
+        _, err = await asyncio.wait_for(proc.communicate(), timeout=SERVICE_ACTION_TIMEOUT)
+    except asyncio.TimeoutError:
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+        await proc.wait()
+        raise HTTPException(
+            status_code=504,
+            detail=f"systemctl {payload.action} {payload.service} timed out after {int(SERVICE_ACTION_TIMEOUT)}s",
+        ) from None
+
+    # Refresh this service's cached status either way — a failed restart can
+    # still change state (e.g. the unit went down).
+    new_status = await check_service_status(payload.service)
+    service_status_cache[payload.service] = new_status
+
+    if proc.returncode != 0:
+        detail = err.decode(errors="replace").strip() or f"systemctl exited with code {proc.returncode}"
+        raise HTTPException(status_code=500, detail=detail)
+    return {"status": "success", "service": payload.service, "action": payload.action, "service_status": new_status}
 
 @app.get("/api/processes")
 async def get_processes():
@@ -1763,7 +1964,7 @@ async def control_process(payload: ProcessAction):
             await asyncio.create_subprocess_exec("sudo", "systemctl", "restart", target["service"])
             return {"status": "success", "action": "restart_service", "service": target["service"]}
         except Exception as e:
-            raise HTTPException(status_code=500, detail=str(e))
+            raise HTTPException(status_code=500, detail=str(e)) from None
 
     if payload.action in ("terminate", "kill"):
         # Defense against PID reuse: process_cache can be up to
@@ -1774,7 +1975,7 @@ async def control_process(payload: ProcessAction):
         try:
             current_comm, _, _, _ = read_process_stat(payload.pid)
         except Exception:
-            raise HTTPException(status_code=404, detail="Process no longer exists")
+            raise HTTPException(status_code=404, detail="Process no longer exists") from None
         if current_comm != target["name"]:
             raise HTTPException(
                 status_code=409,
@@ -1785,7 +1986,7 @@ async def control_process(payload: ProcessAction):
             await asyncio.create_subprocess_exec("sudo", "kill", signal_flag, str(payload.pid))
             return {"status": "success", "action": payload.action, "pid": payload.pid}
         except Exception as e:
-            raise HTTPException(status_code=500, detail=str(e))
+            raise HTTPException(status_code=500, detail=str(e)) from None
 
     raise HTTPException(status_code=400, detail="Unsupported action")
 
@@ -1929,10 +2130,8 @@ def _signal_media_group(sig: int, proc: Any = None):
     """The script runs in its own process group so ffmpeg/ffprobe/find stop with it."""
     proc = proc or _media_proc
     if proc is not None and proc.returncode is None:
-        try:
+        with contextlib.suppress(ProcessLookupError):
             os.killpg(proc.pid, sig)
-        except ProcessLookupError:
-            pass
 
 async def _force_kill_media_after(proc: Any, delay: float):
     await asyncio.sleep(delay)
@@ -1997,10 +2196,8 @@ async def _run_media_check(mode: str, recheck: bool):
                 # Give them a moment, then sweep the whole process group so nothing keeps
                 # reading the drive after Cancel. (Still safe: the group id is only ~1s stale.)
                 await asyncio.sleep(1)
-                try:
+                with contextlib.suppress(ProcessLookupError):
                     os.killpg(proc.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
             elif rc in (0, 1):
                 # Exit 1 = "problems found". Only trust it if the script really wrote a fresh report.
                 try:
@@ -2021,10 +2218,8 @@ async def _run_media_check(mode: str, recheck: bool):
         _media_proc = None
         state.update(status="idle", current="")
         if list_file:
-            try:
+            with contextlib.suppress(OSError):
                 os.unlink(list_file)
-            except OSError:
-                pass
 
     if outcome in ("ok", "problems"):
         new_rows = await asyncio.to_thread(read_media_report)
@@ -2159,10 +2354,8 @@ async def get_pihole_telemetry():
 
         finally:
             if sid:
-                try:
+                with contextlib.suppress(Exception):
                     await client.delete(f"{PIHOLE_URL}/auth", headers={"X-FTL-SID": sid})
-                except Exception:
-                    pass
 
     return {
         "status": "offline",
@@ -2193,7 +2386,7 @@ async def control_pihole(payload: PiholeAction):
             if res.status_code == 200:
                 return {"status": "success"}
         except Exception as e:
-            raise HTTPException(status_code=500, detail=f"Pi-hole communication drop: {str(e)}")
+            raise HTTPException(status_code=500, detail=f"Pi-hole communication drop: {str(e)}") from None
 
     raise HTTPException(status_code=400, detail="Instruction routing failed")
 
@@ -2207,10 +2400,7 @@ async def control_power(payload: PowerAction):
 
 @app.post("/api/control/jellyfin")
 async def control_jellyfin(payload: JellyfinCommand):
-    headers = {
-        "accept": "*/*",
-        "Authorization": f'MediaBrowser Token="{JELLYFIN_API_KEY}"'
-    }
+    headers = _jf_headers(accept_json=False)
     action = "PlayPause" if payload.command == "PlayPause" else "Stop"
     url = f"{JELLYFIN_URL}/Sessions/{payload.session_id}/Playing/{action}"
     
@@ -2221,6 +2411,1470 @@ async def control_jellyfin(payload: JellyfinCommand):
                 return {"status": "success"}
         except Exception: pass
     raise HTTPException(status_code=400, detail="Command failed")
+
+# --- TV remote (Google TV / Android TV) ---
+# Talks the Android TV Remote protocol v2 (port 6466, TLS) through the `androidtvremote2`
+# library, to any number of TVs. The TV list is saved in TV_CERT_DIR/tvs.json (outside the
+# repo) and managed from the widget: Find TVs (searches the LAN and Tailscale), add by address,
+# pair with the code the TV shows, rename, remove. One pairing certificate in TV_CERT_DIR
+# serves every TV. Each TV gets one long-lived connection (the library reconnects it by
+# itself), so a button press is just a small message, not a new TLS handshake.
+# TV_IP in .env is only used once: with no saved list yet, it becomes the first TV.
+import tv_discovery   # the LAN + Tailscale search, shared with tools/find_tvs.py
+try:
+    from androidtvremote2 import AndroidTVRemote, CannotConnect, ConnectionClosed, InvalidAuth
+except ImportError:                      # optional dependency
+    AndroidTVRemote = None
+
+    # Stand-ins so the names below always exist, whether or not the library is installed.
+    class CannotConnect(Exception): pass
+    class ConnectionClosed(Exception): pass
+    class InvalidAuth(Exception): pass
+
+TV_IP = os.environ.get("TV_IP", "").strip()
+TV_CERT_DIR = os.path.expanduser(os.environ.get("TV_CERT_DIR", "~/.config/dashboard-tv"))
+TV_CLIENT_NAME = f"{DASHBOARD_NAME} Dashboard"
+TV_STORE = os.path.join(TV_CERT_DIR, "tvs.json")
+TV_MAX = 12
+# Only these key names can be sent. The API never forwards arbitrary strings to the TV.
+TV_KEYS = frozenset({
+    "HOME", "BACK", "MENU", "POWER",
+    "DPAD_UP", "DPAD_DOWN", "DPAD_LEFT", "DPAD_RIGHT", "DPAD_CENTER",
+    "VOLUME_UP", "VOLUME_DOWN", "MUTE",
+    "MEDIA_PLAY_PAUSE", "MEDIA_PLAY", "MEDIA_PAUSE", "MEDIA_STOP",
+    "MEDIA_REWIND", "MEDIA_FAST_FORWARD", "MEDIA_PREVIOUS", "MEDIA_NEXT",
+})
+# id -> {label, package, link?}. Edit to match what is on your TV. The package of whatever
+# is in the foreground is shown in the widget, which is the easiest way to find the right one.
+# Launching prefers ADB (opens any installed app by package name; see TV_ADB below). Without
+# ADB it falls back to `link`, a deep link the TV hands to whichever app registered for it -
+# some TVs, including the TCL this was built on, reject package links and open the wrong app
+# for unknown ones, so a link is only worth setting for apps known to handle it.
+TV_APPS: Dict[str, Dict[str, str]] = {
+    "wholphin": {"label": "Wholphin", "package": "com.github.damontecres.wholphin"},
+    "youtubetv": {"label": "YouTube TV", "package": "com.google.android.youtube.tvunplugged"},
+    "appletv": {"label": "Apple TV", "package": "com.apple.atve.androidtv.appletv"},
+}
+# Button logos are image files you supply: static/tv-icons/<app id>.svg (or .png / .webp / .jpg),
+# e.g. static/tv-icons/appletv.svg. An app with no file just shows its name. The files are not
+# bundled because they are the apps' own trademarked artwork; take them from each app's brand page.
+TV_ICON_DIR = os.path.join(os.path.dirname(os.path.abspath(__file__)), "static", "tv-icons")
+_TV_ICON_TYPES = {".svg": "image/svg+xml", ".png": "image/png", ".webp": "image/webp", ".jpg": "image/jpeg"}
+
+def _tv_icon_path(app_id: str) -> Any:
+    """Path of the logo file for a known app id, or None. The id must be a TV_APPS key, so no
+    request value ever becomes part of a file path."""
+    if app_id not in TV_APPS:
+        return None
+    for ext in _TV_ICON_TYPES:
+        path = os.path.join(TV_ICON_DIR, app_id + ext)
+        if os.path.isfile(path):
+            return path
+    return None
+_PACKAGE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$")
+
+# ADB over the network (TV: Developer options -> USB/network debugging; Pi: `apt install adb`,
+# then `adb connect <tv-ip>:5555` once and accept the prompt on the TV). Used only to launch
+# apps. Set TV_ADB=0 to turn it off.
+TV_ADB_PORT = os.environ.get("TV_ADB_PORT", "5555").strip() or "5555"
+ADB_BIN = shutil.which("adb") if os.environ.get("TV_ADB", "1").strip() != "0" else None
+_adb_lock = asyncio.Lock()
+
+class TvDevice:
+    """One TV: its saved settings plus its live connection state."""
+    def __init__(self, tv_id: str, name: str, ip: str, jellyfin_user_id: str = ""):
+        self.id, self.name, self.ip, self.jellyfin_user_id = tv_id, name, ip, jellyfin_user_id
+        self.remote: Any = None             # the connected AndroidTVRemote
+        self.pairing: Any = None            # an AndroidTVRemote waiting for the code shown on the TV
+        self.task: Any = None               # the connect loop
+        self.available = asyncio.Event()    # connected right now
+        self.state: Dict[str, Any] = {"is_on": None, "current_app": "", "error": "", "needs_pairing": False}
+
+tvs: Dict[str, TvDevice] = {}
+_tv_cert_lock = asyncio.Lock()
+_tv_discover_lock = asyncio.Lock()
+_TV_ID_RE = re.compile(r"^[a-z0-9][a-z0-9-]{0,31}$")
+_TV_CODE_RE = re.compile(r"^[0-9A-Fa-f]{6}$")
+
+class TvKeyRequest(BaseModel):
+    tv: str = ""
+    key: str
+
+class TvAppRequest(BaseModel):
+    tv: str = ""
+    app: str
+
+class TvAddRequest(BaseModel):
+    name: str = ""
+    ip: str
+
+class TvEditRequest(BaseModel):
+    name: Optional[str] = None
+    jellyfin_user_id: Optional[str] = None
+
+class TvPairRequest(BaseModel):
+    code: str
+
+def _tv_clean_name(text: str) -> str:
+    return "".join(ch for ch in text if ch.isprintable()).strip()[:40]
+
+def _tv_clean_ip(text: str) -> str:
+    """The TV's IPv4 address, or a 400. Addresses that can never be a TV are refused."""
+    try:
+        ip = ipaddress.ip_address(text.strip())
+    except ValueError:
+        raise HTTPException(status_code=400, detail="That isn't an IP address") from None
+    if ip.version != 4 or ip.is_loopback or ip.is_unspecified or ip.is_multicast or ip.is_link_local or ip.is_reserved:
+        raise HTTPException(status_code=400, detail="Use the TV's IPv4 address on your LAN or Tailscale")
+    return str(ip)
+
+def _tv_new_id(name: str) -> str:
+    base = re.sub(r"[^a-z0-9]+", "-", name.lower()).strip("-")[:24] or "tv"
+    tv_id, n = base, 2
+    while tv_id in tvs:
+        tv_id, n = f"{base}-{n}", n + 1
+    return tv_id
+
+def _tv_get(tv_id: str = "") -> TvDevice:
+    if not tvs:
+        raise HTTPException(status_code=404, detail="No TVs set up yet - use Find TVs")
+    if not tv_id and len(tvs) == 1:
+        return next(iter(tvs.values()))
+    dev = tvs.get(tv_id)
+    if not dev:
+        raise HTTPException(status_code=404, detail="Unknown TV")
+    return dev
+
+def _tv_public(dev: TvDevice) -> Dict[str, Any]:
+    return {
+        "id": dev.id, "name": dev.name, "ip": dev.ip,
+        "connected": dev.available.is_set(), "is_on": dev.state["is_on"],
+        "current_app": dev.state["current_app"], "error": dev.state["error"],
+        "needs_pairing": dev.state["needs_pairing"], "pairing": dev.pairing is not None,
+    }
+
+def _tv_save() -> None:
+    """Writes the TV list next to the certificate (atomically, readable only by this user)."""
+    data = [{"id": d.id, "name": d.name, "ip": d.ip,
+             **({"jellyfin_user_id": d.jellyfin_user_id} if d.jellyfin_user_id else {})} for d in tvs.values()]
+    os.makedirs(TV_CERT_DIR, mode=0o700, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(dir=TV_CERT_DIR, suffix=".tmp")
+    try:
+        with os.fdopen(fd, "w") as f:
+            json.dump(data, f, indent=2)
+        os.replace(tmp, TV_STORE)
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+def _tv_load() -> None:
+    """Loads the saved TV list; with none saved yet, TV_IP (if set) becomes the first TV."""
+    try:
+        with open(TV_STORE) as f:
+            items = json.load(f)
+    except FileNotFoundError:
+        items = [{"id": "tv", "name": "TV", "ip": TV_IP}] if TV_IP else []
+        seeded = bool(items)
+    except (OSError, ValueError) as e:
+        print(f"[TV Remote] Couldn't read {TV_STORE}: {e}")
+        return
+    else:
+        seeded = False
+    for item in items if isinstance(items, list) else []:
+        try:
+            ip, tv_id = _tv_clean_ip(str(item["ip"])), str(item.get("id") or "")
+            if not _TV_ID_RE.match(tv_id) or tv_id in tvs:
+                tv_id = _tv_new_id(str(item.get("name") or "tv"))
+            user = str(item.get("jellyfin_user_id") or "")
+            tvs[tv_id] = TvDevice(tv_id, _tv_clean_name(str(item.get("name") or "")) or tv_id, ip,
+                                  user if _JF_GUID_RE.fullmatch(user) else "")
+        except (KeyError, TypeError, HTTPException):
+            print(f"[TV Remote] Skipping a bad entry in {TV_STORE}: {item!r}")
+    if seeded and tvs:
+        with contextlib.suppress(OSError):
+            _tv_save()
+
+def _tv_set_available(dev: TvDevice, value: bool) -> None:
+    if value:
+        dev.state.update(error="", needs_pairing=False)
+        dev.available.set()
+    else:
+        dev.available.clear()
+
+async def _tv_make_remote(ip: str) -> Any:
+    """A remote for one TV using the shared certificate (made on first use, once at a time)."""
+    async with _tv_cert_lock:
+        os.makedirs(TV_CERT_DIR, mode=0o700, exist_ok=True)
+        remote = AndroidTVRemote(
+            TV_CLIENT_NAME, os.path.join(TV_CERT_DIR, "cert.pem"), os.path.join(TV_CERT_DIR, "key.pem"), ip
+        )
+        await remote.async_generate_cert_if_missing()
+    return remote
+
+async def tv_connect_loop(dev: TvDevice) -> None:
+    """Connects to one TV in the background and keeps the connection alive. A TV that is
+    off or not yet paired just means retrying later; it never blocks the dashboard."""
+    try:
+        remote = await _tv_make_remote(dev.ip)
+        remote.add_is_available_updated_callback(lambda v: _tv_set_available(dev, v))
+        remote.add_is_on_updated_callback(lambda v: dev.state.update(is_on=v))
+        remote.add_current_app_updated_callback(lambda v: dev.state.update(current_app=v or ""))
+
+        delay = 5
+        while True:
+            try:
+                await remote.async_connect()
+                break
+            except InvalidAuth:
+                dev.state.update(error="Not paired yet", needs_pairing=True)
+                await asyncio.sleep(30)          # pairing restarts this loop, so this is just a safety net
+            except Exception as e:           # unreachable, or anything unexpected: report it and keep retrying
+                if not isinstance(e, (CannotConnect, ConnectionClosed)):
+                    print(f"[TV Remote Connect Exception] {dev.name}: {e}")
+                dev.state["error"] = ("TV unreachable (off or asleep?)" if isinstance(e, (CannotConnect, ConnectionClosed))
+                                      else f"{type(e).__name__}: {e}")
+                await asyncio.sleep(delay)
+                delay = min(delay * 2, 60)
+
+        dev.remote = remote
+        dev.state.update(error="", needs_pairing=False, is_on=remote.is_on, current_app=remote.current_app or "")
+        _tv_set_available(dev, True)
+        remote.keep_reconnecting(
+            invalid_auth_callback=lambda: dev.state.update(error="Pairing was rejected - pair again", needs_pairing=True)
+        )
+    except Exception as e:
+        print(f"[TV Remote Loop Exception] {dev.name}: {e}")
+        dev.state["error"] = f"{type(e).__name__}: {e}"
+
+def _tv_start(dev: TvDevice) -> None:
+    if AndroidTVRemote is not None:
+        dev.task = asyncio.create_task(tv_connect_loop(dev))
+
+def _tv_close_pairing(dev: TvDevice) -> None:
+    if dev.pairing:
+        dev.pairing.disconnect()
+        dev.pairing = None
+
+def _tv_stop(dev: TvDevice) -> None:
+    """Drops everything held for a TV (connection, retry loop, pending pairing)."""
+    if dev.task:
+        dev.task.cancel()
+        dev.task = None
+    if dev.remote:
+        dev.remote.disconnect()
+        dev.remote = None
+    _tv_close_pairing(dev)
+    _tv_set_available(dev, False)
+    dev.state.update(is_on=None, current_app="")
+
+def _tv_start_all() -> None:
+    _tv_load()
+    if tvs and AndroidTVRemote is None:
+        print("[TV Remote] TVs are set up but androidtvremote2 is not installed (pip install -r requirements.txt).")
+    for dev in tvs.values():
+        _tv_start(dev)
+
+async def _tv_ready(dev: TvDevice):
+    if AndroidTVRemote is None:
+        raise HTTPException(status_code=503, detail="androidtvremote2 is not installed (pip install -r requirements.txt)")
+    if dev.remote is None:
+        raise HTTPException(status_code=503, detail=dev.state["error"] or "Connecting to the TV...")
+    if not dev.available.is_set():
+        # The library drops idle connections and reconnects within a moment; give it a beat.
+        try:
+            await asyncio.wait_for(dev.available.wait(), timeout=3)
+        except asyncio.TimeoutError:
+            raise HTTPException(status_code=503, detail=f"{dev.name} is not reachable right now") from None
+    return dev.remote
+
+def _tv_send(action, *args) -> None:
+    """Calls one of the remote's send_* methods; a dropped connection becomes a 503 (the library reconnects)."""
+    try:
+        action(*args)
+    except ConnectionClosed:
+        raise HTTPException(status_code=503, detail="TV connection dropped - reconnecting") from None
+
+def _kill_quietly(proc: Any) -> None:
+    """Kills a subprocess that may already have exited."""
+    with contextlib.suppress(ProcessLookupError):
+        proc.kill()
+
+async def _run_adb(*args: str, timeout: float = 10.0) -> str:
+    """Runs adb with an argument list (no shell) and returns stdout+stderr."""
+    proc = await asyncio.create_subprocess_exec(
+        ADB_BIN, *args,
+        stdin=asyncio.subprocess.DEVNULL,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.STDOUT,
+    )
+    try:
+        out, _ = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except asyncio.TimeoutError:
+        # The client may already have exited while something it started still holds the pipe open,
+        # in which case there is nothing left to kill.
+        if proc.returncode is None:
+            _kill_quietly(proc)
+            await proc.wait()
+        raise RuntimeError(f"adb {args[0] if args else ''} timed out") from None
+    return out.decode(errors="replace")
+
+async def _ensure_adb_server() -> None:
+    """Starts the adb background server with all its output discarded.
+
+    If a client we are reading through a pipe has to start the server itself, the server inherits
+    that pipe and never closes it, so the read hangs until it times out. (This is also why a
+    dashboard restart matters: it stops any server the dashboard had started.) Starting the server
+    here with no pipes attached avoids that, and returns at once if it is already running."""
+    proc = await asyncio.create_subprocess_exec(
+        ADB_BIN, "start-server",
+        stdin=asyncio.subprocess.DEVNULL, stdout=asyncio.subprocess.DEVNULL, stderr=asyncio.subprocess.DEVNULL,
+    )
+    try:
+        await asyncio.wait_for(proc.wait(), timeout=15)
+    except asyncio.TimeoutError:
+        if proc.returncode is None:
+            _kill_quietly(proc)
+        raise RuntimeError("adb server did not start") from None
+
+async def _adb_connect(ip: str) -> str:
+    """Connects to a TV (a no-op if already connected) and returns its adb serial."""
+    await _ensure_adb_server()
+    serial = f"{ip}:{TV_ADB_PORT}"
+    out = await _run_adb("connect", serial)
+    low = out.lower()
+    if "unauthorized" in low or "failed to authenticate" in low:
+        raise RuntimeError("ADB not authorized - accept the debugging prompt on the TV (tick 'Always allow')")
+    if "connected to" not in low:
+        raise RuntimeError(f"ADB could not connect: {out.strip()[:120] or 'no response'}")
+    return serial
+
+async def _adb_shell(ip: str, *shell_args: str) -> str:
+    """Runs one command on a TV through adb, serialized, connecting first if needed."""
+    async with _adb_lock:
+        serial = await _adb_connect(ip)
+        return await _run_adb("-s", serial, "shell", *shell_args)
+
+async def _adb_launch(ip: str, package: str) -> None:
+    """Opens an installed app by package name. Raises RuntimeError with a readable reason."""
+    if not _PACKAGE_RE.match(package):
+        raise RuntimeError("invalid package name")
+    # TV-only apps (YouTube TV, for one) may register only as LEANBACK_LAUNCHER, which a plain
+    # LAUNCHER lookup doesn't find, so ask for both.
+    out = await _adb_shell(ip, "monkey", "-p", package, "-c", "android.intent.category.LAUNCHER",
+                           "-c", "android.intent.category.LEANBACK_LAUNCHER", "1")
+    if "No activities found" in out or "monkey aborted" in out:
+        raise RuntimeError("That app is not installed on the TV")
+    if "Events injected: 1" not in out:
+        raise RuntimeError(f"Unexpected ADB response: {out.strip()[-120:]}")
+
+# The only link shape ever sent to the TV; every id in it is hex (validated before it gets here).
+_WHOLPHIN_LINK_RE = re.compile(r"wholphin://play\?serverId=[0-9a-fA-F-]+&userId=[0-9a-fA-F-]+&itemId=[0-9a-fA-F-]+")
+
+async def _adb_open_link(ip: str, uri: str) -> None:
+    """Hands a wholphin:// link to the TV (this opens the item's details page)."""
+    if not _WHOLPHIN_LINK_RE.fullmatch(uri):
+        raise RuntimeError("invalid link")
+    # adb joins the arguments and the TV's own shell parses them, so '&' needs the single quotes.
+    out = await _adb_shell(ip, f"am start -a android.intent.action.VIEW -d '{uri}'")
+    if "Error" in out or "unable to resolve" in out.lower():
+        raise RuntimeError("The TV app didn't accept the link - is Wholphin installed, and recent enough to support links?")
+    if "Starting: Intent" not in out:    # "intent delivered to currently running instance" warnings are fine
+        raise RuntimeError(f"Unexpected ADB response: {out.strip()[-120:]}")
+
+@app.get("/api/tv/status")
+async def get_tv_status():
+    return {
+        "installed": AndroidTVRemote is not None,
+        "adb": bool(ADB_BIN),
+        "tvs": [_tv_public(d) for d in tvs.values()],
+        "apps": [{"id": app_id, "label": a["label"], "icon": _tv_icon_path(app_id) is not None}
+                 for app_id, a in TV_APPS.items()],
+    }
+
+@app.get("/api/tv/icon/{app_id}")
+async def tv_app_icon(app_id: str):
+    path = _tv_icon_path(app_id)
+    if not path:
+        raise HTTPException(status_code=404, detail="No logo for this app")
+    return FileResponse(path, media_type=_TV_ICON_TYPES[os.path.splitext(path)[1]],
+                        headers={"Cache-Control": "private, max-age=3600"})
+
+@app.post("/api/tv/key")
+async def tv_send_key(payload: TvKeyRequest):
+    key = payload.key.upper()
+    if key not in TV_KEYS:
+        raise HTTPException(status_code=400, detail="Unsupported key")
+    dev = _tv_get(payload.tv)
+    remote = await _tv_ready(dev)
+    _tv_send(remote.send_key_command, key, "SHORT")
+    return {"status": "sent", "key": key, "tv": dev.id}
+
+@app.post("/api/tv/app")
+async def tv_launch_app(payload: TvAppRequest):
+    entry = TV_APPS.get(payload.app)
+    if not entry:
+        raise HTTPException(status_code=404, detail="Unknown app")
+    dev = _tv_get(payload.tv)
+    adb_error = ""
+    if ADB_BIN:
+        try:
+            await _adb_launch(dev.ip, entry["package"])
+            return {"status": "launched", "app": payload.app, "method": "adb", "tv": dev.id}
+        except RuntimeError as e:
+            adb_error = str(e)
+            if not entry.get("link"):
+                raise HTTPException(status_code=502, detail=adb_error) from None
+    # Fallback: ask the TV to open a deep link. The TV answers asynchronously, so a rejection
+    # can't be detected here - the response says "requested", not "launched".
+    link = entry.get("link")
+    if not link:     # a bare package name is not a link: TVs reject it or open the wrong app
+        raise HTTPException(status_code=503, detail=f"Launching {entry['label']} needs ADB: install adb and authorize this machine (see the README)")
+    remote = await _tv_ready(dev)
+    _tv_send(remote.send_launch_app_command, link)
+    return {"status": "requested", "app": payload.app, "method": "link", "adb_error": adb_error, "tv": dev.id}
+
+@app.post("/api/tv/discover")
+async def tv_discover():
+    """Searches the LAN and Tailscale for TVs (a few seconds) and marks the ones already added."""
+    if _tv_discover_lock.locked():
+        raise HTTPException(status_code=409, detail="A search is already running")
+    async with _tv_discover_lock:
+        try:
+            result = await tv_discovery.discover()
+        except tv_discovery.DiscoveryError as e:
+            raise HTTPException(status_code=400, detail=str(e)) from None
+    known = {d.ip for d in tvs.values()}
+    for tv in result["tvs"]:
+        tv["known"] = tv["ip"] in known
+    return result
+
+@app.post("/api/tv")
+async def tv_add(payload: TvAddRequest):
+    if AndroidTVRemote is None:
+        raise HTTPException(status_code=503, detail="androidtvremote2 is not installed (pip install -r requirements.txt)")
+    ip = _tv_clean_ip(payload.ip)
+    if any(d.ip == ip for d in tvs.values()):
+        raise HTTPException(status_code=409, detail="That TV is already added")
+    if len(tvs) >= TV_MAX:
+        raise HTTPException(status_code=400, detail=f"At most {TV_MAX} TVs")
+    name = _tv_clean_name(payload.name) or f"TV {len(tvs) + 1}"
+    dev = TvDevice(_tv_new_id(name), name, ip)
+    tvs[dev.id] = dev
+    try:
+        _tv_save()
+    except OSError as e:
+        del tvs[dev.id]
+        raise HTTPException(status_code=500, detail=f"Couldn't save the TV list: {e.strerror or e}") from None
+    _tv_start(dev)
+    return _tv_public(dev)
+
+@app.patch("/api/tv/{tv_id}")
+async def tv_edit(tv_id: str, payload: TvEditRequest):
+    dev = _tv_get(tv_id)
+    if payload.name is not None:
+        name = _tv_clean_name(payload.name)
+        if not name:
+            raise HTTPException(status_code=400, detail="Give the TV a name")
+        dev.name = name
+    if payload.jellyfin_user_id is not None:
+        user = payload.jellyfin_user_id.strip()
+        if user and not _JF_GUID_RE.fullmatch(user):
+            raise HTTPException(status_code=400, detail="Invalid Jellyfin user id")
+        dev.jellyfin_user_id = user
+    try:
+        _tv_save()
+    except OSError as e:
+        raise HTTPException(status_code=500, detail=f"Couldn't save the TV list: {e.strerror or e}") from None
+    return _tv_public(dev)
+
+@app.delete("/api/tv/{tv_id}")
+async def tv_remove(tv_id: str):
+    dev = _tv_get(tv_id)
+    _tv_stop(dev)
+    del tvs[dev.id]
+    try:
+        _tv_save()
+    except OSError as e:
+        raise HTTPException(status_code=500, detail=f"Removed, but couldn't save the TV list: {e.strerror or e}") from None
+    return {"status": "removed", "tv": tv_id}
+
+@app.post("/api/tv/{tv_id}/pair/start")
+async def tv_pair_start(tv_id: str):
+    """Asks the TV to show a pairing code; the code goes to /pair/finish."""
+    if AndroidTVRemote is None:
+        raise HTTPException(status_code=503, detail="androidtvremote2 is not installed (pip install -r requirements.txt)")
+    dev = _tv_get(tv_id)
+    _tv_close_pairing(dev)
+    remote = await _tv_make_remote(dev.ip)
+    try:
+        await asyncio.wait_for(remote.async_start_pairing(), timeout=10)
+    except (CannotConnect, ConnectionClosed, asyncio.TimeoutError, OSError):
+        remote.disconnect()
+        raise HTTPException(status_code=502, detail="Couldn't reach the TV to start pairing - is it on?") from None
+    dev.pairing = remote
+    return {"status": "waiting_for_code"}
+
+@app.post("/api/tv/{tv_id}/pair/finish")
+async def tv_pair_finish(tv_id: str, payload: TvPairRequest):
+    dev = _tv_get(tv_id)
+    remote = dev.pairing
+    if not remote:
+        raise HTTPException(status_code=409, detail="Start pairing first")
+    code = payload.code.strip()
+    if not _TV_CODE_RE.match(code):
+        raise HTTPException(status_code=400, detail="The code is 6 characters (0-9 and A-F), shown on the TV")
+    try:
+        await asyncio.wait_for(remote.async_finish_pairing(code.upper()), timeout=15)
+    except InvalidAuth:
+        raise HTTPException(status_code=400, detail="Wrong code - check the TV and try again") from None
+    except (CannotConnect, ConnectionClosed, asyncio.TimeoutError, OSError):
+        _tv_close_pairing(dev)
+        raise HTTPException(status_code=502, detail="Lost the connection to the TV - start pairing again") from None
+    dev.pairing = None
+    _tv_stop(dev)          # reconnect from scratch with the newly paired certificate
+    _tv_start(dev)
+    return {"status": "paired"}
+
+# --- Open on TV: browse Jellyfin here, open the title's page in Wholphin on the TV ---
+# Wholphin ignores play commands sent through Jellyfin (its session advertises none), but it does
+# accept a wholphin:// link, which the dashboard sends over ADB. The link opens the item's page
+# (a movie's or a show's); pressing Play is left to the remote. TV_JELLYFIN_CLIENT is matched against each Jellyfin
+# session's client / device name (case-insensitive) to find the TV's Jellyfin user; set
+# TV_JELLYFIN_USER_ID to skip that lookup.
+TV_JELLYFIN_CLIENT = (os.environ.get("TV_JELLYFIN_CLIENT", "").strip() or "Wholphin").lower()   # blank must not match every session
+TV_JELLYFIN_USER_ID = os.environ.get("TV_JELLYFIN_USER_ID", "").strip()
+_JF_GUID_RE = re.compile(r"[0-9a-fA-F]{32}|[0-9a-fA-F]{8}(-[0-9a-fA-F]{4}){3}-[0-9a-fA-F]{12}")
+_CAST_TYPES = ("Movie", "Series", "Episode")
+
+class TvOpenRequest(BaseModel):
+    tv: str = ""
+    item_id: str
+
+async def _jf_get(path: str, params: Any = None, timeout: float = 6.0) -> Any:
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            res = await client.get(f"{JELLYFIN_URL}{path}", params=params, headers=_jf_headers())
+    except httpx.HTTPError:
+        raise HTTPException(status_code=502, detail="Jellyfin unreachable") from None
+    if res.status_code != 200:
+        raise HTTPException(status_code=502, detail=f"Jellyfin returned HTTP {res.status_code}")
+    try:
+        return res.json()
+    except ValueError:
+        raise HTTPException(status_code=502, detail="Jellyfin returned something that isn't JSON - check JELLYFIN_URL") from None
+
+def _jf_item_summary(item: Dict[str, Any]) -> Dict[str, Any]:
+    kind = item.get("Type")
+    if kind == "Episode":
+        subtitle = f"S{item.get('ParentIndexNumber') or 0:02d}E{item.get('IndexNumber') or 0:02d}"
+    else:
+        subtitle = str(item.get("ProductionYear") or "")
+    ticks = item.get("RunTimeTicks") or 0
+    return {
+        "id": item.get("Id"), "name": item.get("Name") or "Untitled", "type": kind,
+        "subtitle": subtitle, "minutes": int(ticks // 600_000_000) if ticks else 0,
+    }
+
+@app.get("/api/tv/library")
+async def tv_library(q: str = ""):
+    """Latest additions, or a title search (movies and shows)."""
+    params: Dict[str, Any] = {"recursive": "true"}
+    if q.strip():
+        params.update(searchTerm=q.strip()[:80], includeItemTypes="Movie,Series", sortBy="SortName", limit=30)
+    else:
+        params.update(includeItemTypes="Movie,Series", sortBy="DateCreated", sortOrder="Descending", limit=24)
+    data = await _jf_get("/Items", params)
+    return {"items": [_jf_item_summary(i) for i in data.get("Items", []) if i.get("Id")]}
+
+def _pick_tv_session(sessions: List[Dict[str, Any]], ip: str = "") -> Any:
+    """The TV app's Jellyfin session. A session coming from the TV's own address wins, which keeps
+    several TVs apart; otherwise the most recent session whose client/device name matches."""
+    def newest(found):
+        return max(found, key=lambda x: x.get("LastActivityDate", "")) if found else None
+    if ip:
+        here = newest([x for x in sessions if str(x.get("RemoteEndPoint", "")).removeprefix("::ffff:") == ip and x.get("UserId")])
+        if here:
+            return here
+    return newest([
+        x for x in sessions
+        if TV_JELLYFIN_CLIENT in f'{x.get("Client", "")} {x.get("DeviceName", "")}'.lower()
+    ])
+
+_jf_server_id_cache = ""
+
+async def _jf_server_id() -> str:
+    global _jf_server_id_cache
+    if not _jf_server_id_cache:
+        _jf_server_id_cache = str((await _jf_get("/System/Info/Public", timeout=4.0)).get("Id") or "")
+    return _jf_server_id_cache
+
+async def _tv_jellyfin_user_id(dev: TvDevice) -> str:
+    """The Jellyfin user the TV app is signed in as: the TV's own saved setting, else
+    TV_JELLYFIN_USER_ID, else its Jellyfin session, else the only user on the server."""
+    if dev.jellyfin_user_id or TV_JELLYFIN_USER_ID:
+        return dev.jellyfin_user_id or TV_JELLYFIN_USER_ID
+    session = _pick_tv_session(await _jf_get("/Sessions", timeout=3.0), dev.ip)
+    if session and session.get("UserId"):
+        return str(session["UserId"])
+    users = await _jf_get("/Users", timeout=4.0)
+    if len(users) == 1:
+        return str(users[0].get("Id") or "")
+    raise HTTPException(status_code=502, detail=(
+        "Can't tell which Jellyfin user the TV app uses - open it once, or set TV_JELLYFIN_USER_ID in .env"
+    ))
+
+@app.post("/api/tv/open")
+async def tv_open(payload: TvOpenRequest):
+    if not _JF_GUID_RE.fullmatch(payload.item_id):
+        raise HTTPException(status_code=400, detail="Invalid item id")
+    items = (await _jf_get("/Items", {"ids": payload.item_id})).get("Items") or []
+    if not items:
+        raise HTTPException(status_code=404, detail="Item not found in Jellyfin")
+    item = items[0]
+    if item.get("Type") not in _CAST_TYPES:
+        raise HTTPException(status_code=400, detail="Only movies, shows and episodes can be opened on the TV")
+    dev = _tv_get(payload.tv)
+    if not ADB_BIN:
+        raise HTTPException(status_code=503, detail=(
+            "Opening titles on the TV needs ADB: install adb and authorize this machine (see the README)"
+        ))
+    try:
+        server_id, user_id = await _jf_server_id(), await _tv_jellyfin_user_id(dev)
+        if not (_JF_GUID_RE.fullmatch(server_id) and _JF_GUID_RE.fullmatch(user_id)):
+            raise HTTPException(status_code=502, detail="Jellyfin returned an unexpected server or user id")
+        link = f"wholphin://play?serverId={server_id}&userId={user_id}&itemId={payload.item_id}"
+        await _adb_open_link(dev.ip, link)
+    except HTTPException:
+        raise
+    except RuntimeError as e:
+        raise HTTPException(status_code=502, detail=str(e)) from None
+    except Exception as e:
+        # Anything unexpected: keep the traceback in the journal and show the cause in the widget,
+        # instead of a bare "Error 500".
+        traceback.print_exc()
+        raise HTTPException(status_code=502, detail=f"Unexpected error: {type(e).__name__}: {e}") from None
+    print(f"[Open on TV] {item.get('Name')!r} on {dev.name}")
+    return {"status": "opened", "name": item.get("Name"), "tv": dev.id}
+
+# --- Sonarr: add a show, and the download queue joined to qBittorrent ---
+# Optional integration: with no SONARR_API_KEY the two widgets just say Sonarr isn't configured.
+# The API key stays server-side; the browser only ever talks to this app.
+SONARR_URL = os.environ.get("SONARR_URL", "http://192.168.1.10:8989").rstrip("/")
+SONARR_API_KEY = os.environ.get("SONARR_API_KEY", "")
+SONARR_LOOKUP_LIMIT = 15
+ARR_QUEUE_TTL = 4.0             # seconds a queue snapshot is reused; Sonarr/Radarr are only polled while a browser asks
+ARR_QUEUE_PAGE_SIZE = 200
+SONARR_MONITOR_CHOICES = ("all", "future", "missing", "firstSeason", "pilot", "none")
+
+class SonarrAddRequest(BaseModel):
+    tvdb_id: int
+    root_folder_path: str
+    quality_profile_id: int
+    monitor: Literal["all", "future", "missing", "firstSeason", "pilot", "none"] = "all"
+    search_now: bool = True
+
+async def _arr_call(label: str, base_url: str, api_key: str, env_name: str, method: str, path: str,
+                    params: Any = None, body: Any = None, timeout: float = 8.0) -> httpx.Response:
+    """One call to a Sonarr/Radarr/Seerr-style API (X-Api-Key header). Returns the response untouched;
+    _arr_json_call is the checked variant."""
+    if not api_key:
+        raise HTTPException(status_code=503, detail=f"{label} isn't configured - set {label.upper()}_URL and {env_name} in .env")
+    try:
+        async with httpx.AsyncClient(timeout=timeout) as client:
+            return await client.request(
+                method, f"{base_url}{path}", params=params, json=body,
+                headers={"X-Api-Key": api_key, "Accept": "application/json"},
+            )
+    except httpx.HTTPError:
+        raise HTTPException(status_code=502, detail=f"{label} unreachable - check {label.upper()}_URL") from None
+
+async def _arr_json_call(label: str, base_url: str, api_key: str, env_name: str, method: str, path: str,
+                         params: Any = None, body: Any = None, timeout: float = 8.0) -> Any:
+    res = await _arr_call(label, base_url, api_key, env_name, method, path, params=params, body=body, timeout=timeout)
+    if res.status_code in (401, 403):
+        raise HTTPException(status_code=502, detail=f"{label} rejected the API key - check {env_name}")
+    if not 200 <= res.status_code < 300:
+        raise HTTPException(status_code=502, detail=f"{label} returned HTTP {res.status_code}")
+    try:
+        return res.json()
+    except ValueError:
+        raise HTTPException(status_code=502, detail=f"{label} returned something that isn't JSON - check {label.upper()}_URL") from None
+
+async def _sonarr(method: str, path: str, params: Any = None, body: Any = None, timeout: float = 8.0) -> httpx.Response:
+    return await _arr_call("Sonarr", SONARR_URL, SONARR_API_KEY, "SONARR_API_KEY", method, path, params, body, timeout)
+
+async def _sonarr_json(method: str, path: str, params: Any = None, body: Any = None, timeout: float = 8.0) -> Any:
+    return await _arr_json_call("Sonarr", SONARR_URL, SONARR_API_KEY, "SONARR_API_KEY", method, path, params, body, timeout)
+
+def _image_response(res: httpx.Response) -> Response:
+    """Pass an upstream poster on to the browser, or a clean 404/502 when there isn't one."""
+    ctype = res.headers.get("content-type", "")
+    if res.status_code == 404:
+        raise HTTPException(status_code=404, detail="No poster")
+    if res.status_code != 200 or not ctype.startswith("image/"):
+        raise HTTPException(status_code=502, detail="No image returned")
+    return Response(content=res.content, media_type=ctype, headers={"Cache-Control": "private, max-age=3600"})
+
+# Poster addresses for shows that are not in the library yet. They come from Sonarr's own lookup answer
+# (never from the browser), and the browser can only ask for one by TVDB id.
+_sonarr_poster_urls: Dict[int, str] = {}
+
+def _remember_poster(tvdb_id: Any, images: Any) -> None:
+    for img in images or []:
+        url = str(img.get("remoteUrl") or "")
+        if img.get("coverType") == "poster" and url.startswith("https://"):
+            if len(_sonarr_poster_urls) > 300:
+                _sonarr_poster_urls.clear()
+            _sonarr_poster_urls[int(tvdb_id)] = url
+            return
+
+@app.get("/api/sonarr/poster")
+async def sonarr_poster(series_id: int = 0, tvdb: int = 0):
+    """Poster for a show: from Sonarr's own cover cache for shows already in the library (series_id),
+    or the remote image Sonarr's lookup pointed at for one that isn't (tvdb). Sent through this app so
+    the browser needs no route to Sonarr and the API key never leaves the server."""
+    try:
+        if series_id > 0:
+            res = await _sonarr("GET", f"/MediaCover/{series_id}/poster-250.jpg", timeout=6.0)
+        elif tvdb in _sonarr_poster_urls:
+            # Plain client, no Sonarr key: this goes to an outside image host.
+            async with httpx.AsyncClient(timeout=6.0, follow_redirects=False) as client:
+                res = await client.get(_sonarr_poster_urls[tvdb])
+        else:
+            raise HTTPException(status_code=404, detail="No poster")
+    except httpx.HTTPError:
+        raise HTTPException(status_code=502, detail="Poster unreachable") from None
+    return _image_response(res)
+
+@app.get("/api/sonarr/options")
+async def sonarr_options():
+    """What the Add Show widget offers: Sonarr's root folders and quality profiles."""
+    roots, profiles = await asyncio.gather(
+        _sonarr_json("GET", "/api/v3/rootfolder"),
+        _sonarr_json("GET", "/api/v3/qualityprofile"),
+    )
+    return {
+        "root_folders": [
+            {"path": r.get("path"), "free_gb": round((r.get("freeSpace") or 0) / 1024 ** 3, 1)}
+            for r in roots if r.get("path")
+        ],
+        "quality_profiles": [{"id": p.get("id"), "name": p.get("name")} for p in profiles if p.get("id") is not None],
+        "monitor": list(SONARR_MONITOR_CHOICES),
+    }
+
+@app.get("/api/sonarr/lookup")
+async def sonarr_lookup(q: str = ""):
+    """Search for a show to add. Sonarr also understands tvdb:<id> and imdb:<id> as the term."""
+    term = q.strip()[:80]
+    if len(term) < 2:
+        return {"items": []}
+    found = await _sonarr_json("GET", "/api/v3/series/lookup", params={"term": term}, timeout=15.0)
+    items = []
+    for s in found[:SONARR_LOOKUP_LIMIT]:
+        tvdb = s.get("tvdbId")
+        if not tvdb:
+            continue
+        _remember_poster(tvdb, s.get("images"))
+        overview = (s.get("overview") or "").strip()
+        items.append({
+            "tvdb_id": tvdb,
+            "title": s.get("title") or "Untitled",
+            "year": s.get("year") or 0,
+            "network": s.get("network") or "",
+            "status": s.get("status") or "",
+            "seasons": sum(1 for x in s.get("seasons") or [] if x.get("seasonNumber", 0) > 0),
+            "overview": overview[:220] + ("..." if len(overview) > 220 else ""),
+            "in_library": bool(s.get("id")),
+            "series_id": s.get("id") or 0,
+            "poster": f"/api/sonarr/poster?series_id={s['id']}" if s.get("id") else f"/api/sonarr/poster?tvdb={tvdb}",
+        })
+    return {"items": items}
+
+_sonarr_major_version = 0
+
+async def _sonarr_language_profile_id() -> Optional[int]:
+    """Sonarr v3 insists on a language profile when adding a show; v4 dropped the concept."""
+    global _sonarr_major_version
+    if not _sonarr_major_version:
+        status = await _sonarr_json("GET", "/api/v3/system/status")
+        m = re.match(r"(\d+)\.", str(status.get("version") or ""))
+        _sonarr_major_version = int(m.group(1)) if m else 4
+    if _sonarr_major_version >= 4:
+        return None
+    profiles = await _sonarr_json("GET", "/api/v3/languageprofile")
+    return profiles[0].get("id") if profiles else None
+
+@app.post("/api/sonarr/add")
+async def sonarr_add(payload: SonarrAddRequest):
+    roots, profiles = await asyncio.gather(
+        _sonarr_json("GET", "/api/v3/rootfolder"),
+        _sonarr_json("GET", "/api/v3/qualityprofile"),
+    )
+    if payload.root_folder_path not in {r.get("path") for r in roots}:
+        raise HTTPException(status_code=400, detail="That root folder isn't one of Sonarr's")
+    if payload.quality_profile_id not in {p.get("id") for p in profiles}:
+        raise HTTPException(status_code=400, detail="That quality profile isn't one of Sonarr's")
+
+    # Sonarr wants its own lookup object back with the choices filled in, so look the show up again
+    # by id here rather than trusting a description of it from the browser.
+    found = await _sonarr_json("GET", "/api/v3/series/lookup", params={"term": f"tvdb:{payload.tvdb_id}"}, timeout=15.0)
+    series = next((s for s in found if s.get("tvdbId") == payload.tvdb_id), None)
+    if not series:
+        raise HTTPException(status_code=404, detail="Sonarr couldn't find that show")
+    if series.get("id"):
+        raise HTTPException(status_code=409, detail=f"{series.get('title')} is already in Sonarr")
+
+    body = dict(series)
+    body.pop("id", None)
+    body.update(
+        qualityProfileId=payload.quality_profile_id,
+        rootFolderPath=payload.root_folder_path,
+        monitored=True,
+        seasonFolder=True,
+        addOptions={
+            "monitor": payload.monitor,
+            "searchForMissingEpisodes": payload.search_now,
+            "searchForCutoffUnmetEpisodes": False,
+        },
+    )
+    language_id = await _sonarr_language_profile_id()
+    if language_id is not None:
+        body["languageProfileId"] = language_id
+
+    res = await _sonarr("POST", "/api/v3/series", body=body, timeout=20.0)
+    if res.status_code in (200, 201):
+        title = res.json().get("title") or series.get("title")
+        print(f"[Sonarr] added {title!r} (monitor={payload.monitor}, search_now={payload.search_now})")
+        return {"status": "added", "title": title, "searching": payload.search_now}
+    if res.status_code == 400:
+        try:
+            reasons = "; ".join(str(e.get("errorMessage")) for e in res.json() if e.get("errorMessage"))
+        except Exception:
+            reasons = ""
+        if "already" in reasons.lower():
+            raise HTTPException(status_code=409, detail=f"{series.get('title')} is already in Sonarr")
+        raise HTTPException(status_code=400, detail=reasons or "Sonarr refused to add that show")
+    if res.status_code in (401, 403):
+        raise HTTPException(status_code=502, detail="Sonarr rejected the API key - check SONARR_API_KEY")
+    raise HTTPException(status_code=502, detail=f"Sonarr returned HTTP {res.status_code}")
+
+# --- Radarr: add a movie (its download queue and health checks are folded into the shared code below) ---
+# Optional integration, same shape as Sonarr: with no RADARR_API_KEY the widgets say Radarr isn't configured.
+RADARR_URL = os.environ.get("RADARR_URL", "http://192.168.1.10:7878").rstrip("/")
+RADARR_API_KEY = os.environ.get("RADARR_API_KEY", "")
+RADARR_LOOKUP_LIMIT = 15
+RADARR_MONITOR_CHOICES = ("movieOnly", "movieAndCollection", "none")
+
+class RadarrAddRequest(BaseModel):
+    tmdb_id: int
+    root_folder_path: str
+    quality_profile_id: int
+    monitor: Literal["movieOnly", "movieAndCollection", "none"] = "movieOnly"
+    # "released" avoids grabbing cam/telesync copies of something still in cinemas.
+    minimum_availability: Literal["announced", "inCinemas", "released"] = "released"
+    search_now: bool = True
+
+async def _radarr(method: str, path: str, params: Any = None, body: Any = None, timeout: float = 8.0) -> httpx.Response:
+    return await _arr_call("Radarr", RADARR_URL, RADARR_API_KEY, "RADARR_API_KEY", method, path, params, body, timeout)
+
+async def _radarr_json(method: str, path: str, params: Any = None, body: Any = None, timeout: float = 8.0) -> Any:
+    return await _arr_json_call("Radarr", RADARR_URL, RADARR_API_KEY, "RADARR_API_KEY", method, path, params, body, timeout)
+
+# Poster addresses for movies that are not in the library yet, taken from Radarr's own lookup answer.
+_radarr_poster_urls: Dict[int, str] = {}
+
+def _remember_radarr_poster(tmdb_id: Any, images: Any) -> None:
+    for img in images or []:
+        url = str(img.get("remoteUrl") or "")
+        if img.get("coverType") == "poster" and url.startswith("https://"):
+            if len(_radarr_poster_urls) > 300:
+                _radarr_poster_urls.clear()
+            _radarr_poster_urls[int(tmdb_id)] = url
+            return
+
+@app.get("/api/radarr/poster")
+async def radarr_poster(movie_id: int = 0, tmdb: int = 0):
+    """Poster for a movie: Radarr's own cover cache for one already in the library (movie_id), or the remote
+    image Radarr's lookup pointed at for one that isn't (tmdb). Sent through this app so the browser needs
+    no route to Radarr and the API key never leaves the server."""
+    try:
+        if movie_id > 0:
+            res = await _radarr("GET", f"/MediaCover/{movie_id}/poster-250.jpg", timeout=6.0)
+        elif tmdb in _radarr_poster_urls:
+            async with httpx.AsyncClient(timeout=6.0, follow_redirects=False) as client:
+                res = await client.get(_radarr_poster_urls[tmdb])
+        else:
+            raise HTTPException(status_code=404, detail="No poster")
+    except httpx.HTTPError:
+        raise HTTPException(status_code=502, detail="Poster unreachable") from None
+    return _image_response(res)
+
+@app.get("/api/radarr/options")
+async def radarr_options():
+    """What the Add Movie widget offers: Radarr's root folders and quality profiles."""
+    roots, profiles = await asyncio.gather(
+        _radarr_json("GET", "/api/v3/rootfolder"),
+        _radarr_json("GET", "/api/v3/qualityprofile"),
+    )
+    return {
+        "root_folders": [
+            {"path": r.get("path"), "free_gb": round((r.get("freeSpace") or 0) / 1024 ** 3, 1)}
+            for r in roots if r.get("path")
+        ],
+        "quality_profiles": [{"id": p.get("id"), "name": p.get("name")} for p in profiles if p.get("id") is not None],
+        "monitor": list(RADARR_MONITOR_CHOICES),
+    }
+
+@app.get("/api/radarr/lookup")
+async def radarr_lookup(q: str = ""):
+    """Search for a movie to add. Radarr also understands tmdb:<id> and imdb:<id> as the term."""
+    term = q.strip()[:80]
+    if len(term) < 2:
+        return {"items": []}
+    found = await _radarr_json("GET", "/api/v3/movie/lookup", params={"term": term}, timeout=15.0)
+    items = []
+    for m in found[:RADARR_LOOKUP_LIMIT]:
+        tmdb = m.get("tmdbId")
+        if not tmdb:
+            continue
+        _remember_radarr_poster(tmdb, m.get("images"))
+        overview = (m.get("overview") or "").strip()
+        items.append({
+            "tmdb_id": tmdb,
+            "title": m.get("title") or "Untitled",
+            "year": m.get("year") or 0,
+            "network": m.get("studio") or "",
+            "status": m.get("status") or "",
+            "runtime": m.get("runtime") or 0,
+            "overview": overview[:220] + ("..." if len(overview) > 220 else ""),
+            "in_library": bool(m.get("id")),
+            "movie_id": m.get("id") or 0,
+            "poster": f"/api/radarr/poster?movie_id={m['id']}" if m.get("id") else f"/api/radarr/poster?tmdb={tmdb}",
+        })
+    return {"items": items}
+
+@app.post("/api/radarr/add")
+async def radarr_add(payload: RadarrAddRequest):
+    roots, profiles = await asyncio.gather(
+        _radarr_json("GET", "/api/v3/rootfolder"),
+        _radarr_json("GET", "/api/v3/qualityprofile"),
+    )
+    if payload.root_folder_path not in {r.get("path") for r in roots}:
+        raise HTTPException(status_code=400, detail="That root folder isn't one of Radarr's")
+    if payload.quality_profile_id not in {p.get("id") for p in profiles}:
+        raise HTTPException(status_code=400, detail="That quality profile isn't one of Radarr's")
+
+    # Radarr wants its own lookup object back with the choices filled in, so look the movie up again
+    # by id here rather than trusting a description of it from the browser.
+    found = await _radarr_json("GET", "/api/v3/movie/lookup", params={"term": f"tmdb:{payload.tmdb_id}"}, timeout=15.0)
+    movie = next((m for m in found if m.get("tmdbId") == payload.tmdb_id), None)
+    if not movie:
+        raise HTTPException(status_code=404, detail="Radarr couldn't find that movie")
+    if movie.get("id"):
+        raise HTTPException(status_code=409, detail=f"{movie.get('title')} is already in Radarr")
+
+    body = dict(movie)
+    body.pop("id", None)
+    body.update(
+        qualityProfileId=payload.quality_profile_id,
+        rootFolderPath=payload.root_folder_path,
+        monitored=payload.monitor != "none",
+        minimumAvailability=payload.minimum_availability,
+        addOptions={"monitor": payload.monitor, "searchForMovie": payload.search_now},
+    )
+    res = await _radarr("POST", "/api/v3/movie", body=body, timeout=20.0)
+    if res.status_code in (200, 201):
+        title = res.json().get("title") or movie.get("title")
+        print(f"[Radarr] added {title!r} (monitor={payload.monitor}, search_now={payload.search_now})")
+        return {"status": "added", "title": title, "searching": payload.search_now}
+    if res.status_code == 400:
+        try:
+            reasons = "; ".join(str(e.get("errorMessage")) for e in res.json() if e.get("errorMessage"))
+        except Exception:
+            reasons = ""
+        if "already" in reasons.lower():
+            raise HTTPException(status_code=409, detail=f"{movie.get('title')} is already in Radarr")
+        raise HTTPException(status_code=400, detail=reasons or "Radarr refused to add that movie")
+    if res.status_code in (401, 403):
+        raise HTTPException(status_code=502, detail="Radarr rejected the API key - check RADARR_API_KEY")
+    raise HTTPException(status_code=502, detail=f"Radarr returned HTTP {res.status_code}")
+
+# qBittorrent state -> (label, kind). The kind picks the progress-bar colour in the widget.
+_QB_STATE = {
+    "downloading": ("Downloading", "active"), "forcedDL": ("Downloading", "active"),
+    "metaDL": ("Fetching metadata", "active"), "forcedMetaDL": ("Fetching metadata", "active"),
+    "stalledDL": ("Stalled", "stalled"), "queuedDL": ("Queued", "queued"),
+    "pausedDL": ("Paused", "paused"), "stoppedDL": ("Paused", "paused"),
+    "checkingDL": ("Checking", "checking"), "checkingUP": ("Checking", "checking"),
+    "checkingResumeData": ("Checking", "checking"), "allocating": ("Allocating", "checking"),
+    "moving": ("Moving", "checking"),
+    "uploading": ("Seeding", "done"), "forcedUP": ("Seeding", "done"), "stalledUP": ("Seeding", "done"),
+    "queuedUP": ("Seeding", "done"), "pausedUP": ("Complete", "done"), "stoppedUP": ("Complete", "done"),
+    "error": ("Error", "error"), "missingFiles": ("Missing files", "error"),
+}
+# Once the torrent is finished, what Sonarr/Radarr is doing with it is the more useful thing to show.
+_ARR_IMPORT_STATE = {
+    "importPending": ("Import pending", "checking"), "importing": ("Importing", "checking"),
+    "importBlocked": ("Import blocked", "error"), "failedPending": ("Failed", "error"),
+    "failed": ("Failed", "error"),
+}
+_HASH_RE = re.compile(r"[0-9a-fA-F]{40}")
+
+def _fmt_size(num_bytes: Any) -> str:
+    n = float(num_bytes or 0)
+    for unit in ("B", "KB", "MB", "GB"):
+        if n < 1024 or unit == "GB":
+            return f"{n:.0f} {unit}" if unit == "B" else f"{n:.1f} {unit}"
+        n /= 1024
+    return ""
+
+def _fmt_eta(seconds: Any) -> str:
+    try:
+        s = int(seconds)
+    except (TypeError, ValueError):
+        return ""
+    if s < 0 or s >= 8_640_000:      # qBittorrent reports 8640000 for "never"
+        return ""
+    d, rem = divmod(s, 86400)
+    h, rem = divmod(rem, 3600)
+    m, sec = divmod(rem, 60)
+    if d:
+        return f"{d}d {h}h"
+    if h:
+        return f"{h}h {m:02d}m"
+    if m:
+        return f"{m}m {sec:02d}s"
+    return f"{sec}s"
+
+def _arr_timeleft_seconds(text: Any) -> Optional[int]:
+    m = re.fullmatch(r"(?:(\d+)\.)?(\d+):(\d{2}):(\d{2})(?:\.\d+)?", str(text or ""))
+    if not m:
+        return None
+    days, h, mi, s = (int(x or 0) for x in m.groups())
+    return days * 86400 + h * 3600 + mi * 60 + s
+
+def _episode_label(episodes: List[Any]) -> str:
+    """S02E05, S02E01-E08 for a season pack, or a count when it spans several seasons."""
+    found = sorted({(e.get("seasonNumber"), e.get("episodeNumber")) for e in episodes
+                    if e.get("seasonNumber") is not None and e.get("episodeNumber") is not None})
+    if not found:
+        return ""
+    seasons = {s for s, _ in found}
+    if len(seasons) > 1:
+        return f"{len(found)} episodes"
+    season, numbers = found[0][0], [n for _, n in found]
+    if len(numbers) == 1:
+        return f"S{season:02d}E{numbers[0]:02d}"
+    if numbers[-1] - numbers[0] + 1 == len(numbers):
+        return f"S{season:02d}E{numbers[0]:02d}-E{numbers[-1]:02d}"
+    return f"S{season:02d} · {len(numbers)} episodes"
+
+async def _qb_get_json(path: str, params: Any = None) -> Any:
+    """GET from qBittorrent's WebUI API with the shared session cookie, logging in again if it expired.
+    None when qBittorrent can't be reached, so callers can carry on without it."""
+    global qb_session_cookie
+    headers = {"Referer": QBITTORRENT_URL}
+    try:
+        async with httpx.AsyncClient(timeout=3.0) as client:
+            for _ in range(2):
+                cookies = {"SID": qb_session_cookie} if qb_session_cookie else {}
+                res = await client.get(f"{QBITTORRENT_URL}{path}", params=params, cookies=cookies, headers=headers)
+                if res.status_code == 403:
+                    qb_session_cookie = await qbittorrent_login(client)
+                    if not qb_session_cookie:
+                        return None
+                    continue
+                return res.json() if res.status_code == 200 else None
+    except Exception:
+        return None
+    return None
+
+def _movie_label(movie: Dict[str, Any]) -> str:
+    return str(movie.get("year") or "") if movie.get("year") else ""
+
+async def _queue_records(app_name: str) -> List[Dict[str, Any]]:
+    """The raw queue records of one app (Sonarr with its show and episode attached, Radarr with its movie)."""
+    if app_name == "sonarr":
+        data = await _sonarr_json("GET", "/api/v3/queue", params={
+            "page": 1, "pageSize": ARR_QUEUE_PAGE_SIZE, "includeSeries": "true", "includeEpisode": "true",
+        }, timeout=10.0)
+    else:
+        data = await _radarr_json("GET", "/api/v3/queue", params={
+            "page": 1, "pageSize": ARR_QUEUE_PAGE_SIZE, "includeMovie": "true",
+        }, timeout=10.0)
+    records = data.get("records") if isinstance(data, dict) else data
+    return records or []
+
+async def _build_queue() -> Dict[str, Any]:
+    apps = [name for name, key in (("sonarr", SONARR_API_KEY), ("radarr", RADARR_API_KEY)) if key]
+    if not apps:
+        raise HTTPException(status_code=503, detail="Neither Sonarr nor Radarr is configured - set SONARR_API_KEY and/or RADARR_API_KEY in .env")
+    results = await asyncio.gather(*(_queue_records(a) for a in apps), return_exceptions=True)
+    records_by_app: Dict[str, List[Dict[str, Any]]] = {}
+    errors: List[str] = []
+    for name, result in zip(apps, results):
+        if isinstance(result, HTTPException):
+            errors.append(str(result.detail))        # one app being down shouldn't hide the other's queue
+        elif isinstance(result, BaseException):
+            raise result
+        else:
+            records_by_app[name] = result
+    if not records_by_app:
+        raise HTTPException(status_code=502, detail="; ".join(errors))
+
+    # A season pack is one download with a queue record per episode; fold those into one row.
+    groups: Dict[Any, Dict[str, Any]] = {}
+    for name, records in records_by_app.items():
+        for rec in records:
+            dl_id = str(rec.get("downloadId") or f"queue-{name}-{rec.get('id')}")
+            g = groups.get((name, dl_id))
+            if not g:
+                g = groups[(name, dl_id)] = {
+                    "app": name, "dl_id": dl_id, "rec": rec, "episodes": [], "messages": [],
+                    "media": (rec.get("series") if name == "sonarr" else rec.get("movie")) or {},
+                }
+            if rec.get("episode"):
+                g["episodes"].append(rec["episode"])
+            for sm in rec.get("statusMessages") or []:
+                text = (sm.get("messages") or [sm.get("title")])[0]
+                if text and text not in g["messages"]:
+                    g["messages"].append(text)
+            if rec.get("errorMessage") and rec["errorMessage"] not in g["messages"]:
+                g["messages"].append(rec["errorMessage"])
+
+    # One qBittorrent lookup covers every download from both apps.
+    hashes = sorted({g["dl_id"].lower() for g in groups.values() if _HASH_RE.fullmatch(g["dl_id"])})
+    qb_ok, torrents = False, {}
+    if hashes:
+        found = await _qb_get_json("/api/v2/torrents/info", {"hashes": "|".join(hashes)})
+        if found is not None:
+            qb_ok = True
+            torrents = {str(t.get("hash", "")).lower(): t for t in found}
+
+    items, total_speed, active, warnings = [], 0, 0, 0
+    for (name, dl_id), g in groups.items():
+        rec, media = g["rec"], g["media"]
+        t = torrents.get(dl_id.lower())
+        size = rec.get("size") or 0
+        left = rec.get("sizeleft") or 0
+        progress = (size - left) / size * 100 if size else 0.0
+        dl_speed = up_speed = seeds = peers = 0
+        eta = _fmt_eta(_arr_timeleft_seconds(rec.get("timeleft")))
+        label, kind = "Waiting", "queued"
+        if t:
+            progress = float(t.get("progress") or 0) * 100
+            dl_speed, up_speed = t.get("dlspeed") or 0, t.get("upspeed") or 0
+            seeds, peers = t.get("num_seeds") or 0, t.get("num_leechs") or 0
+            eta = _fmt_eta(t.get("eta"))
+            label, kind = _QB_STATE.get(t.get("state"), (str(t.get("state") or "Unknown"), "stalled"))
+        elif rec.get("trackedDownloadState") == "downloading":
+            label, kind = "Downloading", "active"
+        import_state = _ARR_IMPORT_STATE.get(rec.get("trackedDownloadState"))
+        if import_state and (not t or kind in ("done", "checking")):
+            label, kind = import_state
+        warn = rec.get("trackedDownloadStatus") in ("warning", "error") or bool(g["messages"]) or kind == "error"
+        total_speed += dl_speed
+        active += kind == "active"
+        warnings += warn
+        if name == "sonarr":
+            media_id = rec.get("seriesId") or media.get("id") or 0
+            title = media.get("title") or rec.get("title") or "Unknown show"
+            detail = _episode_label(g["episodes"])
+            poster = f"/api/sonarr/poster?series_id={media_id}" if media_id else ""
+        else:
+            media_id = rec.get("movieId") or media.get("id") or 0
+            title = media.get("title") or rec.get("title") or "Unknown movie"
+            detail = _movie_label(media)
+            poster = f"/api/radarr/poster?movie_id={media_id}" if media_id else ""
+        items.append({
+            "key": f"{name}:{dl_id}", "app": name, "title": title, "detail": detail, "poster": poster,
+            "release": rec.get("title") or "",
+            "state": label, "kind": kind, "warning": warn, "message": g["messages"][0] if g["messages"] else "",
+            "progress": round(min(max(progress, 0.0), 100.0), 1),
+            "dl_speed": format_speed(dl_speed) if dl_speed else "", "up_speed": format_speed(up_speed) if up_speed else "",
+            "eta": eta, "seeds": seeds, "peers": peers, "size": _fmt_size(size),
+            "indexer": rec.get("indexer") or "", "protocol": rec.get("protocol") or "",
+            "in_qb": bool(t),
+        })
+    return {
+        "items": items,
+        "errors": errors,
+        "qb_ok": qb_ok or not hashes,
+        "vpn": {"status": wireguard_cache.get("status", "inactive"), "endpoint": wireguard_cache.get("endpoint", "--")},
+        "summary": {"total": len(items), "active": active, "warnings": warnings, "dl_speed": format_speed(total_speed)},
+    }
+
+_queue_cache: Dict[str, Any] = {"at": 0.0, "data": None}
+_queue_lock = asyncio.Lock()
+
+@app.get("/api/queue")
+async def download_queue():
+    """Sonarr's and Radarr's download queues with each torrent's live progress, speed and state from
+    qBittorrent. Both apps link a queue entry to its torrent through the torrent hash (its downloadId).
+    The snapshot is shared for a few seconds, so several open tabs cost the apps and qBittorrent one request
+    each, and nothing is polled while no browser is looking."""
+    async with _queue_lock:
+        if _queue_cache["data"] is None or time.monotonic() - _queue_cache["at"] >= ARR_QUEUE_TTL:
+            _queue_cache["data"] = await _build_queue()
+            _queue_cache["at"] = time.monotonic()
+        return _queue_cache["data"]
+
+# --- Sonarr calendar ---
+SONARR_CALENDAR_TTL = 300.0     # airing times don't change by the minute
+SONARR_CALENDAR_LIMIT = 150
+_sonarr_calendar_cache: Dict[str, Any] = {"at": 0.0, "days": 0, "data": None}
+_sonarr_calendar_lock = asyncio.Lock()
+
+async def _build_sonarr_calendar(days: int) -> Dict[str, Any]:
+    now = datetime.datetime.now(datetime.timezone.utc)
+    # One day back so something that aired last night and hasn't been downloaded yet still shows.
+    start = (now - datetime.timedelta(days=1)).date().isoformat()
+    end = (now + datetime.timedelta(days=days + 1)).date().isoformat()
+    found = await _sonarr_json("GET", "/api/v3/calendar", params={
+        "start": start, "end": end, "unmonitored": "false", "includeSeries": "true",
+    }, timeout=12.0)
+    items = []
+    for ep in sorted(found, key=lambda e: e.get("airDateUtc") or "")[:SONARR_CALENDAR_LIMIT]:
+        air = ep.get("airDateUtc")
+        if not air:
+            continue
+        try:
+            aired = datetime.datetime.fromisoformat(air.replace("Z", "+00:00")) <= now
+        except ValueError:
+            continue
+        series = ep.get("series") or {}
+        season, number = ep.get("seasonNumber"), ep.get("episodeNumber")
+        items.append({
+            "episode_id": ep.get("id"),
+            "series": series.get("title") or "Unknown show",
+            "series_id": ep.get("seriesId") or series.get("id") or 0,
+            "label": f"S{season:02d}E{number:02d}" if season is not None and number is not None else "",
+            "title": ep.get("title") or "",
+            "air_utc": air,
+            "aired": aired,
+            "has_file": bool(ep.get("hasFile")),
+        })
+    return {"items": items, "days": days}
+
+@app.get("/api/sonarr/calendar")
+async def sonarr_calendar(days: int = 7):
+    """Monitored episodes airing from yesterday through the next `days` days, and whether each one is
+    already downloaded. Times are UTC; the browser shows them in its own time zone."""
+    days = min(max(days, 1), 14)
+    async with _sonarr_calendar_lock:
+        c = _sonarr_calendar_cache
+        if c["data"] is None or c["days"] != days or time.monotonic() - c["at"] >= SONARR_CALENDAR_TTL:
+            c.update(data=await _build_sonarr_calendar(days), days=days, at=time.monotonic())
+        return c["data"]
+
+# --- Seerr: the request list, with approve / decline ---
+# Optional integration. Seerr's API key (Settings -> General) is an admin key, so it can approve and decline;
+# it stays on the server like the others.
+SEERR_URL = os.environ.get("SEERR_URL", "http://192.168.1.10:5055").rstrip("/")
+SEERR_API_KEY = os.environ.get("SEERR_API_KEY", "")
+SEERR_PENDING_LIMIT = 20
+SEERR_RECENT_LIMIT = 8
+SEERR_REQUESTS_TTL = 10.0
+SEERR_IMAGE_BASE = "https://image.tmdb.org/t/p/w185"
+
+class SeerrActionRequest(BaseModel):
+    action: Literal["approve", "decline"]
+
+async def _seerr(method: str, path: str, params: Any = None, body: Any = None, timeout: float = 8.0) -> httpx.Response:
+    return await _arr_call("Seerr", SEERR_URL, SEERR_API_KEY, "SEERR_API_KEY", method, path, params, body, timeout)
+
+async def _seerr_json(method: str, path: str, params: Any = None, body: Any = None, timeout: float = 8.0) -> Any:
+    return await _arr_json_call("Seerr", SEERR_URL, SEERR_API_KEY, "SEERR_API_KEY", method, path, params, body, timeout)
+
+# A Seerr request only carries the TMDB id, so titles and poster paths are looked up once and remembered.
+# The browser can ask for a poster only by (type, tmdb id), and only ones Seerr itself has told us about.
+_seerr_titles: Dict[Any, Dict[str, Any]] = {}
+_SEERR_POSTER_PATH_RE = re.compile(r"/[A-Za-z0-9_.\-]{1,80}")
+
+async def _seerr_title(media_type: str, tmdb_id: int) -> Dict[str, Any]:
+    key = (media_type, tmdb_id)
+    if key in _seerr_titles:
+        return _seerr_titles[key]
+    kind = "movie" if media_type == "movie" else "tv"
+    try:
+        d = await _seerr_json("GET", f"/api/v1/{kind}/{tmdb_id}", timeout=8.0)
+    except HTTPException:
+        return {"title": f"{'Movie' if kind == 'movie' else 'Show'} #{tmdb_id}", "year": "", "poster_path": ""}   # not cached: try again next time
+    date = str(d.get("releaseDate") or d.get("firstAirDate") or "")
+    info = {
+        "title": d.get("title") or d.get("name") or f"#{tmdb_id}",
+        "year": date[:4],
+        "poster_path": d.get("posterPath") or "",
+    }
+    if len(_seerr_titles) > 500:
+        _seerr_titles.clear()
+    _seerr_titles[key] = info
+    return info
+
+# Seerr's request status, then its media status (what has actually happened to the title since).
+_SEERR_REQUEST_STATUS = {1: ("Pending", "pending"), 2: ("Approved", "approved"), 3: ("Declined", "declined"),
+                         4: ("Failed", "declined"), 5: ("Completed", "available")}
+_SEERR_MEDIA_STATUS = {3: ("Processing", "approved"), 4: ("Partially available", "available"), 5: ("Available", "available")}
+
+def _seerr_seasons_label(seasons: Any) -> str:
+    nums = sorted({s.get("seasonNumber") for s in seasons or [] if isinstance(s.get("seasonNumber"), int) and s["seasonNumber"] > 0})
+    if not nums:
+        return ""
+    if len(nums) == 1:
+        return f"Season {nums[0]}"
+    if nums[-1] - nums[0] + 1 == len(nums):
+        return f"Seasons {nums[0]}-{nums[-1]}"
+    return "Seasons " + ", ".join(str(n) for n in nums)
+
+async def _seerr_row(req: Dict[str, Any]) -> Dict[str, Any]:
+    media = req.get("media") or {}
+    media_type = req.get("type") or media.get("mediaType") or "movie"
+    tmdb_id = media.get("tmdbId") or 0
+    info = await _seerr_title(media_type, tmdb_id) if tmdb_id else {"title": "Unknown title", "year": "", "poster_path": ""}
+    label, kind = _SEERR_REQUEST_STATUS.get(req.get("status"), ("Unknown", "approved"))
+    if req.get("status") == 2:
+        label, kind = _SEERR_MEDIA_STATUS.get(media.get("status"), (label, kind))
+    who = req.get("requestedBy") or {}
+    return {
+        "id": req.get("id"),
+        "type": "movie" if media_type == "movie" else "tv",
+        "title": info["title"], "year": info["year"],
+        "seasons": _seerr_seasons_label(req.get("seasons")) if media_type != "movie" else "",
+        "is4k": bool(req.get("is4k")),
+        "requested_by": who.get("displayName") or who.get("username") or who.get("email") or "Someone",
+        "created": req.get("createdAt") or "",
+        "state": label, "kind": kind,
+        "poster": f"/api/seerr/poster?type={'movie' if media_type == 'movie' else 'tv'}&tmdb={tmdb_id}" if info["poster_path"] else "",
+    }
+
+_seerr_cache: Dict[str, Any] = {"at": 0.0, "data": None}
+_seerr_lock = asyncio.Lock()
+
+async def _build_seerr_requests() -> Dict[str, Any]:
+    pending, recent, counts = await asyncio.gather(
+        _seerr_json("GET", "/api/v1/request", params={
+            "take": SEERR_PENDING_LIMIT, "skip": 0, "filter": "pending", "sort": "added", "sortDirection": "desc"}),
+        _seerr_json("GET", "/api/v1/request", params={
+            "take": SEERR_RECENT_LIMIT + SEERR_PENDING_LIMIT, "skip": 0, "filter": "all", "sort": "modified", "sortDirection": "desc"}),
+        _seerr_json("GET", "/api/v1/request/count"),
+    )
+    pending_reqs = (pending.get("results") or [])[:SEERR_PENDING_LIMIT]
+    # The "all" list is only for what has already been dealt with; pending ones are shown above.
+    recent_reqs = [r for r in (recent.get("results") or []) if r.get("status") != 1][:SEERR_RECENT_LIMIT]
+    pending_rows, recent_rows = await asyncio.gather(
+        asyncio.gather(*(_seerr_row(r) for r in pending_reqs)),
+        asyncio.gather(*(_seerr_row(r) for r in recent_reqs)),
+    )
+    return {
+        "pending": list(pending_rows), "recent": list(recent_rows),
+        "counts": {k: int(counts.get(k) or 0) for k in ("total", "pending", "approved", "processing", "available", "declined")},
+    }
+
+@app.get("/api/seerr/requests")
+async def seerr_requests():
+    """Seerr's pending requests (with approve/decline) and the most recently handled ones. One snapshot is
+    shared for a few seconds however many tabs are open, and nothing is polled while no browser is looking."""
+    async with _seerr_lock:
+        if _seerr_cache["data"] is None or time.monotonic() - _seerr_cache["at"] >= SEERR_REQUESTS_TTL:
+            _seerr_cache.update(data=await _build_seerr_requests(), at=time.monotonic())
+        return _seerr_cache["data"]
+
+@app.post("/api/seerr/request/{request_id}")
+async def seerr_request_action(request_id: int, payload: SeerrActionRequest):
+    """Approve or decline one request. Approving makes Seerr send it on to Radarr/Sonarr."""
+    res = await _seerr("POST", f"/api/v1/request/{request_id}/{payload.action}", timeout=15.0)
+    if res.status_code in (200, 201, 204):
+        async with _seerr_lock:
+            _seerr_cache["data"] = None       # show the change on the next poll rather than after the cache expires
+        print(f"[Seerr] {payload.action}d request {request_id}")
+        return {"status": payload.action + "d", "id": request_id}
+    if res.status_code == 404:
+        raise HTTPException(status_code=404, detail="That request no longer exists")
+    if res.status_code in (401, 403):
+        raise HTTPException(status_code=502, detail="Seerr rejected the API key or it can't manage requests - check SEERR_API_KEY")
+    raise HTTPException(status_code=502, detail=f"Seerr returned HTTP {res.status_code}")
+
+@app.get("/api/seerr/poster")
+async def seerr_poster(type: Literal["movie", "tv"] = "movie", tmdb: int = 0):
+    """Poster for a request. Only the image Seerr itself named for that title is fetched (from TMDB's image host)."""
+    path = (_seerr_titles.get((type, tmdb)) or {}).get("poster_path", "")
+    if not _SEERR_POSTER_PATH_RE.fullmatch(path or ""):
+        raise HTTPException(status_code=404, detail="No poster")
+    try:
+        async with httpx.AsyncClient(timeout=6.0, follow_redirects=False) as client:
+            res = await client.get(f"{SEERR_IMAGE_BASE}{path}")
+    except httpx.HTTPError:
+        raise HTTPException(status_code=502, detail="Poster unreachable") from None
+    return _image_response(res)
+
+# --- Health banner: Sonarr, Radarr, Prowlarr and Seerr checks, and the tunnel/torrent combination ---
+PROWLARR_URL = os.environ.get("PROWLARR_URL", "http://192.168.1.10:9696").rstrip("/")
+PROWLARR_API_KEY = os.environ.get("PROWLARR_API_KEY", "")
+ARR_HEALTH_TTL = 30.0
+_arr_health_cache: Dict[str, Any] = {"at": 0.0, "data": None}
+_arr_health_lock = asyncio.Lock()
+
+async def _arr_health(name: str, base_url: str, key: str, path: str) -> Dict[str, Any]:
+    """One app's own health checks (the same list as its System -> Status page). Never raises: a problem
+    reaching the app is itself something the banner reports."""
+    if not key:
+        return {"state": "unconfigured", "items": []}
+    try:
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            res = await client.get(f"{base_url}{path}", headers={"X-Api-Key": key, "Accept": "application/json"})
+        if res.status_code in (401, 403):
+            return {"state": "bad_key", "items": []}
+        if res.status_code != 200:
+            return {"state": "unreachable", "items": []}
+        data = res.json()
+    except (httpx.HTTPError, ValueError):
+        return {"state": "unreachable", "items": []}
+    items = []
+    for h in data if isinstance(data, list) else []:
+        if h.get("type") not in ("warning", "error") or not h.get("message"):
+            continue      # "notice" is mostly "an update is available" - not banner material
+        wiki = str(h.get("wikiUrl") or "")
+        items.append({
+            "source": name, "level": h["type"], "message": str(h["message"]),
+            "url": wiki if wiki.startswith("https://") else "",
+        })
+    return {"state": "ok", "items": items}
+
+async def _build_arr_health() -> Dict[str, Any]:
+    # Seerr has no health list of its own; asking it for the request counts shows that it is up and the key works.
+    checks = (
+        ("Sonarr", SONARR_URL, SONARR_API_KEY, "/api/v3/health"),
+        ("Radarr", RADARR_URL, RADARR_API_KEY, "/api/v3/health"),
+        ("Prowlarr", PROWLARR_URL, PROWLARR_API_KEY, "/api/v1/health"),
+        ("Seerr", SEERR_URL, SEERR_API_KEY, "/api/v1/request/count"),
+    )
+    results = await asyncio.gather(*(_arr_health(*c) for c in checks))
+    items: List[Dict[str, Any]] = []
+    for (name, *_), result in zip(checks, results):
+        if result["state"] == "unreachable":
+            items.append({"source": name, "level": "error", "message": f"{name} can't be reached - is it running?", "url": ""})
+        elif result["state"] == "bad_key":
+            items.append({"source": name, "level": "error", "message": f"{name} rejected the API key", "url": ""})
+        items.extend(result["items"])
+    return {"items": items, "sources": {c[0].lower(): r["state"] for c, r in zip(checks, results)}}
+
+@app.get("/api/arr/health")
+async def arr_health():
+    async with _arr_health_lock:
+        if _arr_health_cache["data"] is None or time.monotonic() - _arr_health_cache["at"] >= ARR_HEALTH_TTL:
+            _arr_health_cache.update(data=await _build_arr_health(), at=time.monotonic())
+        cached = _arr_health_cache["data"]
+    items = list(cached["items"])
+    # Worked out fresh from the telemetry caches on every call (no extra requests): torrents running
+    # while the tunnel is down is the one combination worth shouting about.
+    active = qbittorrent_cache.get("active_torrents", 0)
+    if qbittorrent_cache.get("status") == "active" and active and wireguard_cache.get("status") != "active":
+        items.append({
+            "source": "VPN", "level": "warning", "url": "",
+            "message": f"The Windscribe tunnel is down while qBittorrent has {active} active torrent{'s' if active != 1 else ''}",
+        })
+    items.sort(key=lambda i: 0 if i["level"] == "error" else 1)
+    return {"items": items, "sources": cached["sources"]}
 
 if __name__ == "__main__":
     import uvicorn

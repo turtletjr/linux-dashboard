@@ -3,7 +3,7 @@
 <head>
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
-    <title>Server Dashboard</title>
+    <title>{{DASHBOARD_NAME}} Dashboard</title>
     <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.3.3/dist/index.global.js"></script>
     <script src="https://unpkg.com/lucide@1.47.0/dist/umd/lucide.min.js"></script>
     <script src="https://cdn.jsdelivr.net/npm/chart.js@4.5.1/dist/chart.umd.min.js"></script>
@@ -51,7 +51,6 @@
         .widget-card .widget-toggle { min-height: 0; width: 2rem; height: 2rem; }
         /* Process rows hold a name plus up to four buttons; let them wrap instead of overflowing. */
         #process-monitor-box > div, #primary-services-box > div { flex-wrap: wrap; }
-        #jellyfin-activity-container { max-height: none !important; }
       }
     </style>
 </head>
@@ -61,10 +60,13 @@
         
         <header class="mb-4 sm:mb-8 border-b border-slate-700 pb-4 flex flex-col sm:flex-row justify-between items-start sm:items-center gap-3 sm:gap-4">
             <h1 class="text-xl sm:text-2xl font-bold tracking-tight text-emerald-400 flex items-center gap-3 shrink-0">
-                <i data-lucide="server" class="w-6 h-6 sm:w-7 sm:h-7"></i> GreenPlanet Dashboard
+                <i data-lucide="server" class="w-6 h-6 sm:w-7 sm:h-7"></i> {{DASHBOARD_NAME}} Dashboard
             </h1>
 
             <div class="flex flex-wrap gap-2.5 items-center w-full sm:w-auto sm:justify-end text-xs font-mono">
+                <a href="/media" class="flex bg-slate-800 hover:bg-slate-700 px-3 py-1.5 rounded-lg border border-slate-700 text-slate-300 hover:text-white items-center gap-2 transition-colors" title="Open the Media page">
+                    <i data-lucide="clapperboard" class="w-3.5 h-3.5"></i> Media
+                </a>
                 <button id="collapse-all-btn" type="button" class="bg-slate-800 hover:bg-slate-700 px-3 py-1.5 rounded-lg border border-slate-700 text-slate-300 hover:text-white cursor-pointer flex items-center gap-2 transition-colors" title="Collapse or expand every widget">
                     <i data-lucide="chevrons-down-up" class="w-3.5 h-3.5"></i> <span id="collapse-all-label">Collapse all</span>
                 </button>
@@ -76,10 +78,12 @@
                 </span>
             </div>
         </header>
+        <!-- Health banner: Sonarr / Radarr / Prowlarr / Seerr health checks; stays hidden while everything is fine -->
+        <div id="health-banner" class="hidden mb-4 sm:mb-6 rounded-xl border px-4 py-3 text-xs font-mono space-y-1.5" role="status"></div>
         <!-- Main Body: 25% | 50% | 25% -->
         <div class="grid grid-cols-1 lg:grid-cols-4 gap-4 lg:gap-6 mb-6">
             
-            <!-- Left Column: 25% -->
+            <!-- Left Column: 25% (system) -->
             <div class="contents lg:flex lg:flex-col lg:col-span-1 lg:gap-6">
             <!-- Hardware Controls Widget -->
             <div class="widget-card justify-between min-h-[160px]">
@@ -95,6 +99,7 @@
                     </button>
                 </div>
             </div>
+
             <!-- Package Manager Widget -->
             <div class="widget-card justify-between min-h-[160px]">
                 <h2 class="text-sm font-semibold tracking-wide text-slate-400 uppercase mb-3 flex items-center gap-2">
@@ -153,69 +158,48 @@
                 </div>
                 <div class="text-[10px] font-mono text-slate-500 text-right mt-2">Last scan: <span id="last-checked">Never</span></div>
             </div>
-                <!-- Core Services Daemon Widget -->
-                <div class="widget-card">
-                    <h2 class="text-xs font-semibold tracking-wide text-slate-400 uppercase mb-3 flex items-center gap-1.5">
-                        <span class="w-1.5 h-1.5 bg-emerald-400 rounded-full"></span> Core Services Daemon
-                    </h2>
-                    <div id="primary-services-box" class="space-y-1.5 max-h-[22rem] overflow-y-auto pr-1"></div>
-                </div>
 
-                <!-- Network Protection (Pi-hole) Widget -->
-                <div class="widget-card">
-                    <h2 class="text-sm font-semibold tracking-wide text-slate-400 uppercase mb-4 flex items-center gap-2">
-                        <i data-lucide="shield" class="w-4 h-4 text-sky-400"></i> Network Protection
-                    </h2>
-                    <div class="grid grid-cols-2 gap-3 font-mono">
-                        <div class="bg-slate-900/40 p-3 rounded-lg border border-slate-700/40">
-                            <div class="text-[10px] text-slate-400 font-sans">Queries (Today)</div>
-                            <div id="pi-queries" class="text-sm font-bold text-slate-200 mt-1">--</div>
+            <!-- System Hardware Widget -->
+            <div class="widget-card">
+                <div class="flex justify-between items-center mb-4">
+                    <h3 class="font-bold text-emerald-400 flex items-center gap-1.5 text-sm">
+                        <i data-lucide="cpu" class="w-4 h-4"></i> System Hardware
+                    </h3>
+                    <span id="primary-temp" class="text-xs font-mono bg-slate-900 px-2 py-0.5 rounded text-slate-400 border border-slate-700/50">--°C</span>
+                </div>
+                <div class="space-y-4 text-xs">
+                    <div>
+                        <div class="flex justify-between font-mono text-[11px] mb-1">
+                            <span class="text-slate-400">CPU Compute Overhead</span>
+                            <span id="primary-cpu-txt" class="font-bold text-slate-200">0%</span>
                         </div>
-                        <div class="bg-slate-900/40 p-3 rounded-lg border border-slate-700/40">
-                            <div class="text-[10px] text-slate-400 font-sans">Blocked (Today)</div>
-                            <div id="pi-blocked" class="text-sm font-bold text-rose-400 mt-1">--</div>
+                        <div class="w-full bg-slate-900 h-2 rounded-full overflow-hidden border border-slate-700/30 mb-3">
+                            <div id="primary-cpu-bar" class="bg-emerald-500 h-full transition-all duration-500" style="width: 0%"></div>
                         </div>
-                        <div class="bg-slate-900/40 p-3 rounded-lg border border-slate-700/40 col-span-2 flex justify-between items-center">
-                            <div>
-                                <div class="text-[10px] text-slate-400 font-sans">Block Percentage</div>
-                                <div id="pi-percent" class="text-sm font-bold text-sky-400 mt-0.5">--</div>
-                            </div>
-                            <div id="pi-status-badge" class="text-[10px] px-2 py-0.5 font-sans font-semibold rounded bg-slate-700 text-slate-400">Offline</div>
+
+                        <div id="cpu-cores-container" class="grid grid-cols-2 gap-2 text-[10px] font-mono pt-1 pb-2"></div>
+                    </div>
+                    <div>
+                        <div class="flex justify-between font-mono text-[11px] mb-1">
+                            <span class="text-slate-400">RAM System Allocation</span>
+                            <span id="primary-ram-txt" class="font-bold text-slate-200">0%</span>
+                        </div>
+                        <div class="w-full bg-slate-900 h-2 rounded-full overflow-hidden border border-slate-700/30">
+                            <div id="primary-ram-bar" class="bg-indigo-500 h-full transition-all duration-500" style="width: 0%"></div>
                         </div>
                     </div>
-
-                    <div class="mt-4 pt-3 border-t border-slate-700/40 flex items-center justify-between gap-2">
-                        <button onclick="controlPihole('enable')" class="flex-1 bg-emerald-600/10 hover:bg-emerald-600/30 border border-emerald-500/20 text-emerald-400 py-1.5 rounded-lg text-[10px] font-mono transition-colors cursor-pointer text-center">
-                            Enable
-                        </button>
-                        <button onclick="controlPihole('disable', 300)" class="flex-1 bg-amber-600/10 hover:bg-amber-600/30 border border-amber-500/20 text-amber-400 py-1.5 rounded-lg text-[10px] font-mono transition-colors cursor-pointer text-center">
-                            -5 Min
-                        </button>
-                        <button onclick="controlPihole('disable', 0)" class="flex-1 bg-rose-600/10 hover:bg-rose-600/30 border border-rose-500/20 text-rose-400 py-1.5 rounded-lg text-[10px] font-mono transition-colors cursor-pointer text-center">
-                            Disable
+                    <div class="flex items-center justify-between gap-2 border-t border-slate-700/50 mt-3 pt-2">
+                        <div class="min-w-0 flex flex-col">
+                            <span class="text-[10px] uppercase tracking-wider text-slate-500 font-semibold">Drives</span>
+                            <span id="unmounted-note" class="hidden text-[10px] text-amber-400 truncate"></span>
+                        </div>
+                        <button id="mount-all-btn" class="shrink-0 bg-slate-800 hover:bg-emerald-600/20 border border-slate-700 hover:border-emerald-500 text-slate-300 hover:text-emerald-300 px-2.5 py-1 rounded text-[10px] font-sans font-semibold cursor-pointer flex items-center gap-1.5 transition disabled:opacity-50 disabled:cursor-wait" title="Mount every drive listed in /etc/fstab that isn't mounted yet">
+                            <i data-lucide="hard-drive-download" class="w-3.5 h-3.5"></i> Mount All
                         </button>
                     </div>
-
-                    <div class="mt-4 pt-3 border-t border-slate-700/40">
-                        <div class="text-[10px] uppercase font-mono tracking-wider text-slate-400 mb-2 flex items-center gap-1.5">
-                            <i data-lucide="ban" class="w-3 h-3 text-rose-400"></i> Heavy Ad Offenders
-                        </div>
-                        <div class="space-y-1.5 font-mono text-[11px]" id="pi-top-blocked-list">
-                            <div class="text-slate-500 italic text-[10px] py-1">Awaiting DNS interceptions...</div>
-                        </div>
-                    </div>
+                    <div id="primary-disks" class="pt-2 space-y-3 mt-1 grid grid-cols-1 md:max-lg:grid-cols-2 gap-x-4 gap-y-1"></div>
                 </div>
-				<!-- Pi-hole Update Widget -->
-                <div class="widget-card">
-                    <h2 class="text-sm font-semibold tracking-wide text-slate-400 uppercase mb-3 flex items-center gap-2">
-                        <i data-lucide="shield" class="w-4 h-4 text-emerald-400"></i> Pi-hole Updates
-                    </h2>
-                    <div id="pihole-updates-container" class="space-y-3">
-                        <div class="flex justify-center items-center bg-slate-900/50 p-3 rounded-lg border border-slate-700/50 text-sm">
-                            <span class="text-slate-400">Checking for updates...</span>
-                        </div>
-                    </div>
-                </div>
+            </div>
             </div>
 
             <!-- Center Column: 50% -->
@@ -248,48 +232,6 @@
                     </div>
                 </div>
 
-                <!-- System Hardware Widget -->
-                <div class="widget-card">
-                    <div class="flex justify-between items-center mb-4">
-                        <h3 class="font-bold text-emerald-400 flex items-center gap-1.5 text-sm">
-                            <i data-lucide="cpu" class="w-4 h-4"></i> System Hardware
-                        </h3>
-                        <span id="primary-temp" class="text-xs font-mono bg-slate-900 px-2 py-0.5 rounded text-slate-400 border border-slate-700/50">--°C</span>
-                    </div>
-                    <div class="space-y-4 text-xs">
-                        <div>
-                            <div class="flex justify-between font-mono text-[11px] mb-1">
-                                <span class="text-slate-400">CPU Compute Overhead</span>
-                                <span id="primary-cpu-txt" class="font-bold text-slate-200">0%</span>
-                            </div>
-                            <div class="w-full bg-slate-900 h-2 rounded-full overflow-hidden border border-slate-700/30 mb-3">
-                                <div id="primary-cpu-bar" class="bg-emerald-500 h-full transition-all duration-500" style="width: 0%"></div>
-                            </div>
-                            
-                            <div id="cpu-cores-container" class="grid grid-cols-2 gap-2 text-[10px] font-mono pt-1 pb-2"></div>
-                        </div>
-                        <div>
-                            <div class="flex justify-between font-mono text-[11px] mb-1">
-                                <span class="text-slate-400">RAM System Allocation</span>
-                                <span id="primary-ram-txt" class="font-bold text-slate-200">0%</span>
-                            </div>
-                            <div class="w-full bg-slate-900 h-2 rounded-full overflow-hidden border border-slate-700/30">
-                                <div id="primary-ram-bar" class="bg-indigo-500 h-full transition-all duration-500" style="width: 0%"></div>
-                            </div>
-                        </div>
-                        <div class="flex items-center justify-between gap-2 border-t border-slate-700/50 mt-3 pt-2">
-                            <div class="min-w-0 flex flex-col">
-                                <span class="text-[10px] uppercase tracking-wider text-slate-500 font-semibold">Drives</span>
-                                <span id="unmounted-note" class="hidden text-[10px] text-amber-400 truncate"></span>
-                            </div>
-                            <button id="mount-all-btn" class="shrink-0 bg-slate-800 hover:bg-emerald-600/20 border border-slate-700 hover:border-emerald-500 text-slate-300 hover:text-emerald-300 px-2.5 py-1 rounded text-[10px] font-sans font-semibold cursor-pointer flex items-center gap-1.5 transition disabled:opacity-50 disabled:cursor-wait" title="Mount every drive listed in /etc/fstab that isn't mounted yet">
-                                <i data-lucide="hard-drive-download" class="w-3.5 h-3.5"></i> Mount All
-                            </button>
-                        </div>
-                        <div id="primary-disks" class="pt-2 space-y-3 mt-1 grid grid-cols-1 md:grid-cols-2 gap-x-4 gap-y-1"></div>
-                    </div>
-                </div>
-
                 <!-- Process Monitor Widget -->
                 <div class="widget-card">
                     <div class="flex justify-between items-center mb-4">
@@ -303,144 +245,167 @@
                     </div>
                 </div>
 
-                <!-- Media Integrity Widget -->
+                <!-- Core Services Daemon Widget -->
                 <div class="widget-card">
-                    <div class="flex justify-between items-center mb-4">
-                        <h2 class="text-sm font-semibold tracking-wide text-slate-400 uppercase flex items-center gap-2">
-                            <i data-lucide="film" class="w-4 h-4 text-rose-400"></i> Media Integrity
-                        </h2>
-                        <span id="media-last" class="text-[10px] font-mono text-slate-500">Never run</span>
-                    </div>
-
-                    <div class="flex flex-wrap gap-2 items-center">
-                        <select id="media-mode" class="flex-1 min-w-[10rem] bg-slate-900 border border-slate-700 rounded-md text-[11px] text-slate-300 px-2 py-1.5 font-mono cursor-pointer disabled:opacity-50">
-                            <option value="header">Header only (fast)</option>
-                            <option value="probe">Probe every packet (reads whole library)</option>
-                            <option value="full">Full decode (very slow on a Pi)</option>
-                        </select>
-                        <button id="media-start" onclick="startMediaCheck(false)" class="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-white text-[11px] font-medium px-3 py-1.5 rounded-md transition-colors cursor-pointer whitespace-nowrap">Run check</button>
-                        <button id="media-recheck" onclick="startMediaCheck(true)" title="Check only the files in the current list again" class="bg-slate-700 hover:bg-slate-600 disabled:opacity-50 disabled:cursor-not-allowed text-white text-[11px] font-medium px-3 py-1.5 rounded-md transition-colors cursor-pointer whitespace-nowrap">Re-check listed</button>
-                        <button id="media-cancel" onclick="cancelMediaCheck()" class="hidden bg-rose-600 hover:bg-rose-500 text-white text-[11px] font-medium px-3 py-1.5 rounded-md transition-colors cursor-pointer whitespace-nowrap">Cancel</button>
-                    </div>
-
-                    <div id="media-progress" class="hidden mt-3 bg-slate-900/50 p-3 rounded-lg border border-sky-500/30 flex flex-col gap-2">
-                        <div class="flex justify-between text-[11px] font-mono">
-                            <span id="media-progress-label" class="text-sky-400">Working...</span>
-                            <span id="media-progress-pct" class="text-slate-200 font-bold"></span>
-                        </div>
-                        <div class="w-full bg-slate-950 h-2 rounded-full overflow-hidden border border-slate-800">
-                            <div id="media-progress-bar" class="bg-sky-500 h-full transition-all duration-500" style="width: 0%"></div>
-                        </div>
-                        <div id="media-current" class="text-[10px] font-mono text-slate-400 truncate"></div>
-                    </div>
-
-                    <div id="media-summary" class="mt-3 text-[11px] font-mono text-slate-400"></div>
-                    <div id="media-results" class="mt-2 space-y-1.5 max-h-[22rem] overflow-y-auto pr-1"></div>
+                    <h2 class="text-xs font-semibold tracking-wide text-slate-400 uppercase mb-3 flex items-center gap-1.5">
+                        <span class="w-1.5 h-1.5 bg-emerald-400 rounded-full"></span> Core Services Daemon
+                    </h2>
+                    <div id="primary-services-box" class="space-y-1.5 max-h-[22rem] overflow-y-auto pr-1"></div>
                 </div>
             </div>
 
-            <!-- Right Column: 25% -->
+            <!-- Right Column: 25% (network) -->
             <div class="contents lg:flex lg:flex-col lg:col-span-1 lg:gap-6">
-            <!-- Active Streams (Jellyfin) Widget -->
-            <div class="widget-card justify-between min-h-[160px]">
-                <div class="flex items-center justify-between mb-3">
-                    <h2 class="text-sm font-semibold tracking-wide text-slate-400 uppercase flex items-center gap-2">
-                        <i data-lucide="play-circle" class="w-4 h-4 text-purple-400"></i> Active Streams
-                    </h2>
-                </div>
-                <div id="jellyfin-activity-container" class="space-y-2 flex-1 overflow-y-auto max-h-[110px] pr-1"></div>
-                <div class="text-[10px] font-mono text-slate-500 text-right mt-2 border-t border-slate-700/40 pt-1">Server engine: <span id="jf-version">v--</span></div>
-            </div>
-				<!-- Public IP Widget -->
-                <div class="widget-card">
-                    <div class="flex justify-between items-center mb-3">
-                        <h2 class="text-sm font-semibold tracking-wide text-slate-400 uppercase flex items-center gap-2">
-                            <i data-lucide="globe" class="w-4 h-4 text-sky-400"></i> Public IP
-                        </h2>
-                        <button onclick="refreshPublicIp()" id="public-ip-refresh-btn" class="text-slate-400 hover:text-sky-400 transition-colors cursor-pointer" title="Refresh now">
-                            <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
-                        </button>
+            <!-- Network Protection (Pi-hole) Widget -->
+            <div class="widget-card">
+                <h2 class="text-sm font-semibold tracking-wide text-slate-400 uppercase mb-4 flex items-center gap-2">
+                    <i data-lucide="shield" class="w-4 h-4 text-sky-400"></i> Network Protection
+                </h2>
+                <div class="grid grid-cols-2 gap-3 font-mono">
+                    <div class="bg-slate-900/40 p-3 rounded-lg border border-slate-700/40">
+                        <div class="text-[10px] text-slate-400 font-sans">Queries (Today)</div>
+                        <div id="pi-queries" class="text-sm font-bold text-slate-200 mt-1">--</div>
                     </div>
-                    <div class="bg-slate-900/50 p-3 rounded-lg border border-slate-700/50 flex justify-center items-center">
-                        <span id="public-ip-address" class="text-lg font-bold font-mono text-slate-200 tracking-wider">--.---.---.---</span>
+                    <div class="bg-slate-900/40 p-3 rounded-lg border border-slate-700/40">
+                        <div class="text-[10px] text-slate-400 font-sans">Blocked (Today)</div>
+                        <div id="pi-blocked" class="text-sm font-bold text-rose-400 mt-1">--</div>
                     </div>
-                    <div class="text-[10px] font-mono text-slate-500 text-right mt-2">Checked: <span id="public-ip-checked-at">Never</span></div>
-                </div>
-                <!-- Tunnel Routing Topology Widget -->
-                <div class="widget-card">
-                    <h2 class="text-sm font-semibold tracking-wide text-slate-400 uppercase mb-4 flex items-center gap-2">
-                        <i data-lucide="link" class="w-4 h-4 text-emerald-400"></i> Tunnel Routing Topology
-                    </h2>
-                    <div class="space-y-4 font-mono text-xs">
-                        <div class="border-b border-slate-700/50 pb-3">
-                            <div class="flex justify-between items-center mb-1.5">
-                                <span class="font-sans font-bold text-slate-300 text-[11px] flex items-center gap-1">
-                                    <span class="w-1.5 h-1.5 rounded-full bg-slate-500" id="wg-dot"></span> Windscribe (windscribe)
-                                </span>
-                                <span id="wg-status-badge" class="text-[10px] px-1.5 py-0.5 rounded font-sans font-bold uppercase bg-slate-700 text-slate-400">Off</span>
-                            </div>
-                            <div class="grid grid-cols-1 gap-y-1 text-[11px] text-slate-400">
-                                <div>Handshake: <span id="wg-handshake" class="text-slate-200">--</span></div>
-                                <div class="truncate">Endpt: <span id="wg-endpoint" class="text-slate-200">--</span></div>
-                                <div class="flex justify-between mt-0.5">
-                                    <span class="text-sky-400 flex items-center gap-0.5"><i data-lucide="arrow-down" class="w-3 h-3"></i> <span id="wg-rx">0 B</span></span>
-                                    <span class="text-indigo-400 flex items-center gap-0.5"><i data-lucide="arrow-up" class="w-3 h-3"></i> <span id="wg-tx">0 B</span></span>
-                                </div>
-                            </div>
-                            <div class="mt-2.5 pt-2.5 border-t border-slate-800/60">
-                                <div class="text-[10px] text-slate-500 font-sans mb-1.5">Active location: <span id="wg-active-location" class="text-slate-300 font-semibold">--</span></div>
-                                <div class="flex gap-1.5">
-                                    <select id="wg-location-select" class="flex-1 bg-slate-900 border border-slate-700 rounded-md text-[11px] text-slate-300 px-2 py-1.5 font-mono cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed">
-                                        <option value="">Loading locations...</option>
-                                    </select>
-                                    <button onclick="switchWindscribeLocation()" id="wg-switch-btn" class="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-sans font-medium text-[10px] px-3 py-1.5 rounded-md transition-colors cursor-pointer whitespace-nowrap">
-                                        Switch
-                                    </button>
-                                </div>
-                                <div id="wg-switch-result" class="text-[10px] font-mono mt-1.5 hidden"></div>
-                            </div>
-                        </div>
+                    <div class="bg-slate-900/40 p-3 rounded-lg border border-slate-700/40 col-span-2 flex justify-between items-center">
                         <div>
-                            <div class="flex justify-between items-center mb-1.5">
-                                <span class="font-sans font-bold text-slate-300 text-[11px] flex items-center gap-1">
-                                    <span class="w-1.5 h-1.5 rounded-full bg-slate-500" id="ts-dot"></span> Tailscale Mesh
-                                </span>
-                                <span id="ts-status-badge" class="text-[10px] px-1.5 py-0.5 rounded font-sans font-bold uppercase bg-slate-700 text-slate-400">Off</span>
-                            </div>
-                            <div class="grid grid-cols-1 gap-y-1 text-[11px] text-slate-400">
-                                <div class="truncate">Node IP: <span id="ts-ip" class="text-slate-300">--</span></div>
-                                <div class="flex justify-between">
-                                    <div>Peers: <span id="ts-peers" class="text-slate-200">0</span></div>
-                                    <div><span id="ts-exit-status" class="text-slate-500">No Exit</span></div>
-                                </div>
-                            </div>
+                            <div class="text-[10px] text-slate-400 font-sans">Block Percentage</div>
+                            <div id="pi-percent" class="text-sm font-bold text-sky-400 mt-0.5">--</div>
                         </div>
+                        <div id="pi-status-badge" class="text-[10px] px-2 py-0.5 font-sans font-semibold rounded bg-slate-700 text-slate-400">Offline</div>
                     </div>
                 </div>
 
-                <!-- BitTorrent Engine Widget -->
-                <div class="widget-card">
-                    <h2 class="text-sm font-semibold tracking-wide text-slate-400 uppercase mb-4 flex items-center gap-2">
-                        <i data-lucide="download-cloud" class="w-4 h-4 text-cyan-400"></i> BitTorrent Engine
+                <div class="mt-4 pt-3 border-t border-slate-700/40 flex items-center justify-between gap-2">
+                    <button onclick="controlPihole('enable')" class="flex-1 bg-emerald-600/10 hover:bg-emerald-600/30 border border-emerald-500/20 text-emerald-400 py-1.5 rounded-lg text-[10px] font-mono transition-colors cursor-pointer text-center">
+                        Enable
+                    </button>
+                    <button onclick="controlPihole('disable', 300)" class="flex-1 bg-amber-600/10 hover:bg-amber-600/30 border border-amber-500/20 text-amber-400 py-1.5 rounded-lg text-[10px] font-mono transition-colors cursor-pointer text-center">
+                        -5 Min
+                    </button>
+                    <button onclick="controlPihole('disable', 0)" class="flex-1 bg-rose-600/10 hover:bg-rose-600/30 border border-rose-500/20 text-rose-400 py-1.5 rounded-lg text-[10px] font-mono transition-colors cursor-pointer text-center">
+                        Disable
+                    </button>
+                </div>
+
+                <div class="mt-4 pt-3 border-t border-slate-700/40">
+                    <div class="text-[10px] uppercase font-mono tracking-wider text-slate-400 mb-2 flex items-center gap-1.5">
+                        <i data-lucide="ban" class="w-3 h-3 text-rose-400"></i> Heavy Ad Offenders
+                    </div>
+                    <div class="space-y-1.5 font-mono text-[11px]" id="pi-top-blocked-list">
+                        <div class="text-slate-500 italic text-[10px] py-1">Awaiting DNS interceptions...</div>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Pi-hole Update Widget -->
+            <div class="widget-card">
+                <h2 class="text-sm font-semibold tracking-wide text-slate-400 uppercase mb-3 flex items-center gap-2">
+                    <i data-lucide="shield" class="w-4 h-4 text-emerald-400"></i> Pi-hole Updates
+                </h2>
+                <div id="pihole-updates-container" class="space-y-3">
+                    <div class="flex justify-center items-center bg-slate-900/50 p-3 rounded-lg border border-slate-700/50 text-sm">
+                        <span class="text-slate-400">Checking for updates...</span>
+                    </div>
+                </div>
+            </div>
+
+            <!-- Public IP Widget -->
+            <div class="widget-card">
+                <div class="flex justify-between items-center mb-3">
+                    <h2 class="text-sm font-semibold tracking-wide text-slate-400 uppercase flex items-center gap-2">
+                        <i data-lucide="globe" class="w-4 h-4 text-sky-400"></i> Public IP
                     </h2>
-                    <div class="space-y-4 font-mono text-xs">
-                        <div>
-                            <div class="flex justify-between items-center mb-1.5">
-                                <span class="font-sans font-bold text-slate-300 text-[11px] flex items-center gap-1">
-                                    <span class="w-1.5 h-1.5 rounded-full bg-slate-500" id="qb-dot"></span> qBittorrent Client
-                                </span>
-                                <span id="qb-status-badge" class="text-[10px] px-1.5 py-0.5 rounded font-sans font-bold uppercase bg-slate-700 text-slate-400">Off</span>
+                    <button onclick="refreshPublicIp()" id="public-ip-refresh-btn" class="text-slate-400 hover:text-sky-400 transition-colors cursor-pointer" title="Refresh now">
+                        <i data-lucide="refresh-cw" class="w-3.5 h-3.5"></i>
+                    </button>
+                </div>
+                <div class="bg-slate-900/50 p-3 rounded-lg border border-slate-700/50 flex justify-center items-center">
+                    <span id="public-ip-address" class="text-lg font-bold font-mono text-slate-200 tracking-wider">--.---.---.---</span>
+                </div>
+                <div class="text-[10px] font-mono text-slate-500 text-right mt-2">Checked: <span id="public-ip-checked-at">Never</span></div>
+                <div id="public-ip-error" class="hidden text-[10px] font-mono text-rose-400/90 mt-1 break-words"></div>
+
+                <!-- Speed test: on demand only (~20s, uses real bandwidth) -->
+                <div class="border-t border-slate-700/50 mt-3 pt-3">
+                    <div class="flex justify-between items-center mb-2">
+                        <span class="text-[11px] font-semibold tracking-wide text-slate-400 uppercase flex items-center gap-1.5">
+                            <i data-lucide="gauge" class="w-3.5 h-3.5 text-sky-400"></i> Speed Test
+                        </span>
+                        <button onclick="runSpeedtest()" id="speedtest-btn" class="bg-sky-600 hover:bg-sky-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-sans font-medium text-[10px] px-3 py-1.5 rounded-md transition-colors cursor-pointer whitespace-nowrap">Run test</button>
+                    </div>
+                    <div class="grid grid-cols-3 gap-2 text-center font-mono">
+                        <div class="bg-slate-900/50 p-2 rounded-lg border border-slate-700/50">
+                            <div class="text-[9px] text-slate-500 uppercase">Down</div>
+                            <div class="text-sm font-bold text-slate-200"><span id="speedtest-down">--</span> <span class="text-[9px] font-normal text-slate-500">Mbps</span></div>
+                        </div>
+                        <div class="bg-slate-900/50 p-2 rounded-lg border border-slate-700/50">
+                            <div class="text-[9px] text-slate-500 uppercase">Up</div>
+                            <div class="text-sm font-bold text-slate-200"><span id="speedtest-up">--</span> <span class="text-[9px] font-normal text-slate-500">Mbps</span></div>
+                        </div>
+                        <div class="bg-slate-900/50 p-2 rounded-lg border border-slate-700/50">
+                            <div class="text-[9px] text-slate-500 uppercase">Ping</div>
+                            <div class="text-sm font-bold text-slate-200"><span id="speedtest-ping">--</span> <span class="text-[9px] font-normal text-slate-500">ms</span></div>
+                        </div>
+                    </div>
+                    <div class="text-[10px] font-mono text-slate-500 text-right mt-2"><span id="speedtest-status">Last run: Never</span></div>
+                </div>
+            </div>
+
+            <!-- Tunnel Routing Topology Widget -->
+            <div class="widget-card">
+                <h2 class="text-sm font-semibold tracking-wide text-slate-400 uppercase mb-4 flex items-center gap-2">
+                    <i data-lucide="link" class="w-4 h-4 text-emerald-400"></i> Tunnel Routing Topology
+                </h2>
+                <div class="space-y-4 font-mono text-xs">
+                    <div class="border-b border-slate-700/50 pb-3">
+                        <div class="flex justify-between items-center mb-1.5">
+                            <span class="font-sans font-bold text-slate-300 text-[11px] flex items-center gap-1">
+                                <span class="w-1.5 h-1.5 rounded-full bg-slate-500" id="wg-dot"></span> Windscribe (windscribe)
+                            </span>
+                            <span id="wg-status-badge" class="text-[10px] px-1.5 py-0.5 rounded font-sans font-bold uppercase bg-slate-700 text-slate-400">Off</span>
+                        </div>
+                        <div class="grid grid-cols-1 gap-y-1 text-[11px] text-slate-400">
+                            <div>Handshake: <span id="wg-handshake" class="text-slate-200">--</span></div>
+                            <div class="truncate">Endpt: <span id="wg-endpoint" class="text-slate-200">--</span></div>
+                            <div class="flex justify-between mt-0.5">
+                                <span class="text-sky-400 flex items-center gap-0.5"><i data-lucide="arrow-down" class="w-3 h-3"></i> <span id="wg-rx">0 B</span></span>
+                                <span class="text-indigo-400 flex items-center gap-0.5"><i data-lucide="arrow-up" class="w-3 h-3"></i> <span id="wg-tx">0 B</span></span>
                             </div>
-                            <div class="grid grid-cols-1 gap-y-1 text-[11px] text-slate-400">
-                                <div>Active Torrents: <span id="qb-active" class="text-slate-200">0</span></div>
-                                <div class="flex justify-between mt-0.5">
-                                    <span class="text-cyan-400 flex items-center gap-0.5"><i data-lucide="arrow-down" class="w-3 h-3"></i> <span id="qb-dl">0 B/s</span></span>
-                                    <span class="text-indigo-400 flex items-center gap-0.5"><i data-lucide="arrow-up" class="w-3 h-3"></i> <span id="qb-ul">0 B/s</span></span>
-                                </div>
+                        </div>
+                        <div class="mt-2.5 pt-2.5 border-t border-slate-800/60">
+                            <div class="text-[10px] text-slate-500 font-sans mb-1.5">Active location: <span id="wg-active-location" class="text-slate-300 font-semibold">--</span></div>
+                            <div class="flex gap-1.5">
+                                <select id="wg-location-select" class="flex-1 bg-slate-900 border border-slate-700 rounded-md text-[11px] text-slate-300 px-2 py-1.5 font-mono cursor-pointer disabled:opacity-50 disabled:cursor-not-allowed">
+                                    <option value="">Loading locations...</option>
+                                </select>
+                                <button onclick="switchWindscribeLocation()" id="wg-switch-btn" class="bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-sans font-medium text-[10px] px-3 py-1.5 rounded-md transition-colors cursor-pointer whitespace-nowrap">
+                                    Switch
+                                </button>
+                            </div>
+                            <div id="wg-switch-result" class="text-[10px] font-mono mt-1.5 hidden"></div>
+                        </div>
+                    </div>
+                    <div>
+                        <div class="flex justify-between items-center mb-1.5">
+                            <span class="font-sans font-bold text-slate-300 text-[11px] flex items-center gap-1">
+                                <span class="w-1.5 h-1.5 rounded-full bg-slate-500" id="ts-dot"></span> Tailscale Mesh
+                            </span>
+                            <span id="ts-status-badge" class="text-[10px] px-1.5 py-0.5 rounded font-sans font-bold uppercase bg-slate-700 text-slate-400">Off</span>
+                        </div>
+                        <div class="grid grid-cols-1 gap-y-1 text-[11px] text-slate-400">
+                            <div class="truncate">Node IP: <span id="ts-ip" class="text-slate-300">--</span></div>
+                            <div class="flex justify-between">
+                                <div>Peers: <span id="ts-peers" class="text-slate-200">0</span></div>
+                                <div><span id="ts-exit-status" class="text-slate-500">No Exit</span></div>
                             </div>
                         </div>
                     </div>
                 </div>
+            </div>
             </div>
 
         </div>
@@ -676,61 +641,61 @@
             schedulePkgPoll(300);
         }
 
-async function toggleServiceState(service, action) {
+// Lightweight toast notifications (bottom-right, auto-dismiss).
+        function showToast(message, type = 'info', ms = 4500) {
+            let host = document.getElementById('toast-host');
+            if (!host) {
+                host = document.createElement('div');
+                host.id = 'toast-host';
+                host.className = 'fixed bottom-4 right-4 z-50 flex flex-col gap-2 items-end pointer-events-none max-w-[90vw]';
+                document.body.appendChild(host);
+            }
+            const palette = {
+                success: 'border-emerald-500/40 text-emerald-300',
+                error:   'border-rose-500/50 text-rose-300',
+                info:    'border-sky-500/40 text-sky-300',
+            }[type] || 'border-slate-600 text-slate-200';
+            const el = document.createElement('div');
+            el.className = `pointer-events-auto bg-slate-900/95 border ${palette} rounded-lg px-3 py-2 text-xs font-mono shadow-lg backdrop-blur max-w-sm break-words transition-opacity duration-300`;
+            el.textContent = message;   // textContent: error text comes from the server
+            host.appendChild(el);
+            setTimeout(() => { el.style.opacity = '0'; setTimeout(() => el.remove(), 300); }, ms);
+        }
+
+        // Services with an action in flight → label shown on the row. Tracked outside
+        // the DOM because updateServicesList() re-renders the whole list every 4s.
+        const serviceBusy = {};
+        const SERVICE_ACTION_LABELS = {
+            restart: { busy: 'Cycling…',  done: 'cycled' },
+            stop:    { busy: 'Killing…',  done: 'killed' },
+            start:   { busy: 'Booting…',  done: 'booted' },
+        };
+
+        async function toggleServiceState(service, action) {
+            if (serviceBusy[service]) return;
+            const labels = SERVICE_ACTION_LABELS[action] || { busy: 'Working…', done: action };
+            serviceBusy[service] = labels.busy;
+            updateServicesList();
             try {
                 const res = await fetch('/api/control/service', {
                     method: 'POST',
                     headers: { 'Content-Type': 'application/json' },
                     body: JSON.stringify({ service, action })
                 });
-                if (res.ok) updateServicesList();
-            } catch (e) { console.error("Daemon toggle dropped:", e); }
-        }
-
-        async function dispatchJellyfinCommand(sessionId, command) {
-            try {
-                const response = await fetch('/api/control/jellyfin', {
-                    method: 'POST',
-                    headers: {
-                        'Content-Type': 'application/json'
-                    },
-                    body: JSON.stringify({
-                        session_id: sessionId,
-                        command: command
-                    })
-                });
-                
-                if (response.ok) {
-                    updateDashboard();
+                let data = {};
+                try { data = await res.json(); } catch (_) {}
+                if (res.ok) {
+                    const state = data.service_status ? ` — now ${data.service_status}` : '';
+                    showToast(`${service} ${labels.done}${state}`, 'success');
                 } else {
-                    console.error("Failed to route Jellyfin control command");
+                    showToast(`${service}: ${action} failed — ${data.detail || 'HTTP ' + res.status}`, 'error', 8000);
                 }
             } catch (e) {
-                console.error("Error dispatching Jellyfin command:", e);
-            }
-        }
-
-        async function dispatchSubtitleToggle(sessionId, btnEl) {
-            const originalClass = btnEl.className;
-            try {
-                const res = await fetch('/api/jellyfin/subtitles/toggle', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ session_id: sessionId })
-                });
-                const data = await res.json();
-                // Brief flash to confirm the action landed (or didn't), since
-                // this button has no persistent status text next to it anymore
-                btnEl.className = data.status === 'success'
-                    ? "bg-emerald-600 border border-emerald-500 text-white px-2.5 py-1 rounded transition-all cursor-pointer flex items-center justify-center min-w-[32px] min-h-[24px]"
-                    : "bg-rose-600 border border-rose-500 text-white px-2.5 py-1 rounded transition-all cursor-pointer flex items-center justify-center min-w-[32px] min-h-[24px]";
-                if (data.status !== 'success') {
-                    console.warn("Subtitle toggle:", data.message);
-                }
-            } catch (e) {
-                console.error("Error dispatching subtitle toggle:", e);
+                showToast(`${service}: ${action} failed — could not reach the dashboard backend`, 'error', 8000);
+                console.error("Daemon toggle dropped:", e);
             } finally {
-                setTimeout(() => { btnEl.className = originalClass; }, 1200);
+                delete serviceBusy[service];
+                updateServicesList();
             }
         }
 
@@ -742,19 +707,80 @@ async function toggleServiceState(service, action) {
             // by the time this is clickable, the icon is an <svg>, not an <i>.
             const icon = btn.querySelector('svg, i');
 
+            const errEl = document.getElementById('public-ip-error');
+
             btn.disabled = true;
             if (icon) icon.classList.add('animate-spin');
             try {
                 const res = await fetch('/api/network/public-ip');
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
                 const data = await res.json();
                 ipEl.innerText = data.public_ip;
                 checkedEl.innerText = data.checked_at;
+                // Show why the lookup failed (which providers, what error) instead of a bare "Unavailable"
+                errEl.innerText = data.error || '';
+                errEl.classList.toggle('hidden', !data.error);
+                return !data.error;
             } catch (e) {
                 ipEl.innerText = "Error";
+                errEl.innerText = `Could not reach the dashboard backend (${e.message})`;
+                errEl.classList.remove('hidden');
                 console.error("Public IP refresh dropped:", e);
+                return false;
             } finally {
                 btn.disabled = false;
                 if (icon) icon.classList.remove('animate-spin');
+            }
+        }
+
+        // Re-check the public IP shortly after the WireGuard tunnel changes. Debounced so
+        // the switch handler and the status poll noticing the same change only trigger one
+        // check; retries once if the first attempt fails while the tunnel is still settling.
+        let publicIpAutoTimer = null;
+        function schedulePublicIpRefresh(delayMs = 2500) {
+            clearTimeout(publicIpAutoTimer);
+            publicIpAutoTimer = setTimeout(async () => {
+                const ok = await refreshPublicIp();
+                if (!ok) publicIpAutoTimer = setTimeout(refreshPublicIp, 5000);
+            }, delayMs);
+        }
+
+        function showSpeedtestResult(r) {
+            document.getElementById('speedtest-down').innerText = r.download_mbps.toFixed(1);
+            document.getElementById('speedtest-up').innerText = r.upload_mbps.toFixed(1);
+            document.getElementById('speedtest-ping').innerText = r.ping_ms.toFixed(0);
+            document.getElementById('speedtest-status').innerText =
+                `Last run: ${r.tested_at} · jitter ${r.jitter_ms.toFixed(1)} ms`;
+        }
+
+        // Shows the last result (kept in server memory) without starting a test.
+        async function loadSpeedtestLast() {
+            try {
+                const res = await fetch('/api/network/speedtest');
+                const data = await res.json();
+                if (data.result) showSpeedtestResult(data.result);
+            } catch (e) {
+                console.error("Speedtest last-result load failed:", e);
+            }
+        }
+
+        async function runSpeedtest() {
+            const btn = document.getElementById('speedtest-btn');
+            const statusEl = document.getElementById('speedtest-status');
+            btn.disabled = true;
+            btn.innerText = 'Testing…';
+            statusEl.innerText = 'Running — about 20 seconds';
+            try {
+                const res = await fetch('/api/network/speedtest', { method: 'POST' });
+                const data = await res.json();
+                if (!res.ok) throw new Error(data.detail || `HTTP ${res.status}`);
+                showSpeedtestResult(data.result);
+            } catch (e) {
+                statusEl.innerText = `Failed: ${e.message}`;
+                console.error("Speedtest failed:", e);
+            } finally {
+                btn.disabled = false;
+                btn.innerText = 'Run test';
             }
         }
 
@@ -777,13 +803,22 @@ async function toggleServiceState(service, action) {
             }
         }
 
+        let lastWindscribeKey = null;   // "<location>|<interface up>" from the previous poll
+
         async function loadWindscribeStatus() {
             const activeEl = document.getElementById('wg-active-location');
             const select = document.getElementById('wg-location-select');
             try {
                 const res = await fetch('/api/windscribe/status');
+                if (!res.ok) throw new Error(`HTTP ${res.status}`);
                 const data = await res.json();
                 activeEl.innerText = data.active_location || "(none)";
+                // Tunnel changed since the last poll (switch from here, the CLI, or another
+                // client) → the public IP changed with it. Skipped on the first poll: the
+                // page-load IP check already covers that.
+                const key = `${data.active_location || ''}|${data.interface_up}`;
+                if (lastWindscribeKey !== null && key !== lastWindscribeKey) schedulePublicIpRefresh();
+                lastWindscribeKey = key;
                 // Reflect the actual active location in the dropdown, once options exist
                 if (windscribeLocationsLoaded && data.active_location) {
                     select.value = data.active_location;
@@ -837,6 +872,7 @@ async function toggleServiceState(service, action) {
                 btn.disabled = false;
                 btn.innerText = "Switch";
                 loadWindscribeStatus();
+                schedulePublicIpRefresh();   // success, revert or failure: the tunnel was touched
             }
         }
 
@@ -929,7 +965,17 @@ async function toggleServiceState(service, action) {
                                 healthBadge = `<span class="text-[9px] px-1 bg-slate-700/50 text-slate-400 border border-slate-600/30 rounded font-sans font-semibold">SMART: N/A</span>`;
                             }
 
-                            const wearIndicator = smart.life != null ? `<span class="text-blue-400">Life: ${smart.life}%</span>` : '<span class="text-slate-500">Life: --</span>';
+                            // SSDs report remaining life %; spinning disks report bad-sector counts instead.
+                            let wearIndicator;
+                            if (smart.life != null) {
+                                wearIndicator = `<span class="text-blue-400">Life: ${smart.life}%</span>`;
+                            } else if (smart.bad_sectors != null) {
+                                wearIndicator = smart.bad_sectors === 0
+                                    ? `<span class="text-emerald-400" title="Reallocated + pending + uncorrectable sectors">0 bad sectors</span>`
+                                    : `<span class="text-amber-400" title="Reallocated + pending + uncorrectable sectors">${smart.bad_sectors} bad sector${smart.bad_sectors === 1 ? '' : 's'}</span>`;
+                            } else {
+                                wearIndicator = '<span class="text-slate-500">Life: --</span>';
+                            }
                             const driveTempIndicator = smart.temperature != null ? `<span class="text-amber-500">${smart.temperature}°C</span>` : '<span class="text-slate-500">--°C</span>';
 
                             const safeMount = escapeHtml(mount);
@@ -1001,63 +1047,6 @@ async function toggleServiceState(service, action) {
                     exitEl.innerText = data.tailscale.exit_node_active ? "Exit Active" : "No Exit";
                     exitEl.className = data.tailscale.exit_node_active ? "text-emerald-400 font-bold" : "text-slate-500";
                 }
-                if (document.getElementById('qb-status-badge')) {
-                    const qbBadge = document.getElementById('qb-status-badge');
-                    qbBadge.innerText = data.qbittorrent.status === 'active' ? 'ONLINE' : 'OFFLINE';
-                    qbBadge.className = data.qbittorrent.status === 'active'
-                        ? "text-[10px] px-2 py-0.5 font-sans font-semibold rounded bg-emerald-500/10 text-emerald-400 border border-emerald-500/20"
-                        : "text-[10px] px-2 py-0.5 font-sans font-semibold rounded bg-slate-500/10 text-slate-400 border border-slate-500/20";
-                }
-                if (document.getElementById('qb-active')) document.getElementById('qb-active').innerText = data.qbittorrent.active_torrents;
-                if (document.getElementById('qb-dl')) document.getElementById('qb-dl').innerText = data.qbittorrent.dl_speed;
-                if (document.getElementById('qb-ul')) document.getElementById('qb-ul').innerText = data.qbittorrent.ul_speed;
-
-                if (document.getElementById('jf-version')) document.getElementById('jf-version').innerText = data.jellyfin.version;
-                
-                const jfContainer = document.getElementById('jellyfin-activity-container');
-                if (jfContainer) {
-                    if (data.jellyfin.playing && data.jellyfin.playing.length > 0) {
-                        jfContainer.innerHTML = data.jellyfin.playing.map(session => {
-                            const imageUrl = session.now_playing_id 
-                                ? `/api/jellyfin/poster/${encodeURIComponent(session.now_playing_id)}` 
-                                : null;
-
-                            return `
-                            <div class="bg-slate-900/40 p-3 rounded-lg border border-purple-500/20 flex gap-3 font-mono text-[11px]">
-                                ${imageUrl ? `
-                                <div class="w-12 h-18 rounded bg-slate-800 overflow-hidden shrink-0 border border-slate-700 shadow flex items-center justify-center">
-                                    <img src="${imageUrl}" class="w-full h-full object-cover" onerror="this.remove()"/>
-                                </div>
-                                ` : ''}
-                                
-                                <div class="flex flex-col justify-between gap-1 flex-1 min-w-0">
-                                    <div class="flex justify-between items-start gap-2">
-                                        <div class="truncate text-slate-200 font-sans font-bold text-xs" title="${session.title}">${session.title}</div>
-                                        <span class="text-[9px] px-1.5 bg-purple-500/10 border border-purple-500/20 text-purple-400 rounded shrink-0">${session.client}</span>
-                                    </div>
-                                    <div class="text-slate-400 flex justify-between items-center text-[10px] mt-1">
-                                        <span>User: <strong class="text-slate-300 font-sans">${session.user}</strong></span>
-                                        <div class="flex gap-1.5 items-center">
-                                            <button onclick="dispatchSubtitleToggle('${session.session_id}', this)" class="bg-blue-600/20 hover:bg-blue-600 border border-blue-500/30 text-blue-300 hover:text-white px-2.5 py-1 rounded transition-all cursor-pointer flex items-center justify-center min-w-[32px] min-h-[24px]" title="Toggle English subtitles">
-                                                <i data-lucide="captions" class="w-3.5 h-3.5"></i>
-                                            </button>
-                                            <button onclick="dispatchJellyfinCommand('${session.session_id}', 'PlayPause')" class="bg-purple-600/20 hover:bg-purple-600 border border-purple-500/30 text-purple-300 hover:text-white px-2.5 py-1 rounded transition-all cursor-pointer flex items-center justify-center min-w-[32px] min-h-[24px]">
-                                                <i data-lucide="${session.is_paused ? 'play' : 'pause'}" class="w-3.5 h-3.5"></i>
-                                            </button>
-                                            <button onclick="dispatchJellyfinCommand('${session.session_id}', 'Stop')" class="bg-rose-600/20 hover:bg-rose-600 border border-rose-500/30 text-rose-400 hover:text-white px-2.5 py-1 rounded transition-all cursor-pointer text-[10px] font-sans font-medium h-[24px] flex items-center justify-center">
-                                                Stop
-                                            </button>
-                                        </div>
-                                    </div>
-                                </div>
-                            </div>
-                            `;
-                        }).join('');
-                        if (typeof lucide !== 'undefined') lucide.createIcons();
-                    } else {
-                        jfContainer.innerHTML = `<div class="text-slate-500 italic text-center py-4 text-xs">No active content streams playing.</div>`;
-                    }
-                }
 
             } catch (error) {
                 console.error("Dashboard primary pulse down:", error);
@@ -1075,14 +1064,22 @@ async function toggleServiceState(service, action) {
                     if (status === "active") badgeClass = "bg-emerald-500/10 text-emerald-400 border border-emerald-500/20";
                     else if (status === "failed") badgeClass = "bg-rose-500/10 text-rose-400 border border-rose-500/20 animate-pulse";
 
+                    const busy = serviceBusy[svc];
+                    const btnBase = "bg-slate-800 text-slate-400 px-1.5 py-0.5 border border-slate-700 rounded text-[9px]";
+                    const btnState = busy ? "opacity-40 cursor-not-allowed" : "hover:bg-slate-700 cursor-pointer";
+                    const dis = busy ? "disabled" : "";
+                    const badge = busy
+                        ? `<span class="text-[10px] px-1.5 py-0.5 font-bold uppercase rounded bg-amber-500/10 text-amber-400 border border-amber-500/20 animate-pulse">${busy}</span>`
+                        : `<span class="text-[10px] px-1.5 py-0.5 font-bold uppercase rounded ${badgeClass}">${status}</span>`;
+
                     return `
                         <div class="flex justify-between items-center bg-slate-900/20 px-3 py-1.5 rounded-lg border border-slate-700/40 text-xs font-mono">
                             <span class="text-slate-300 truncate pr-2">${svc}</span>
                             <div class="flex items-center gap-2 shrink-0">
-                                <span class="text-[10px] px-1.5 py-0.5 font-bold uppercase rounded ${badgeClass}">${status}</span>
+                                ${badge}
                                 <div class="flex gap-1">
-                                    <button onclick="toggleServiceState('${svc}', 'restart')" class="bg-slate-800 hover:bg-slate-700 text-slate-400 px-1.5 py-0.5 border border-slate-700 rounded text-[9px] cursor-pointer">Cycle</button>
-                                    <button onclick="toggleServiceState('${svc}', '${status === 'active' ? 'stop' : 'start'}')" class="bg-slate-800 hover:bg-slate-700 text-slate-400 px-1.5 py-0.5 border border-slate-700 rounded text-[9px] cursor-pointer">${status === 'active' ? 'Kill' : 'Boot'}</button>
+                                    <button ${dis} onclick="toggleServiceState('${svc}', 'restart')" class="${btnBase} ${btnState}">Cycle</button>
+                                    <button ${dis} onclick="toggleServiceState('${svc}', '${status === 'active' ? 'stop' : 'start'}')" class="${btnBase} ${btnState}">${status === 'active' ? 'Kill' : 'Boot'}</button>
                                 </div>
                             </div>
                         </div>
@@ -1273,7 +1270,7 @@ async function updatePiholeData() {
                 console.error("PiHole data cycle dropped:", e); 
             }
         }
-		
+        
 
         async function fetchPiholeUpdates() {
             try {
@@ -1331,118 +1328,31 @@ async function updatePiholeData() {
             }
         }
 
-        // --- Media Integrity widget (check_media_headers.sh) ---
-        let mediaPollTimer = null;
-        function scheduleMediaPoll(ms) { clearTimeout(mediaPollTimer); mediaPollTimer = setTimeout(updateMediaWidget, ms); }
-
-        async function startMediaCheck(recheck) {
-            const mode = document.getElementById('media-mode').value;
-            const warnings = {
-                probe: 'Probe reads every file end to end. On a large library that keeps the media drive spinning for hours. Continue?',
-                full: 'Full decode checks every frame of every file. On the Pi that can take days. Continue?'
-            };
-            // Re-checking the listed files only touches a handful of files, so no warning there.
-            if (!recheck && warnings[mode] && !confirm(warnings[mode])) return;
+        // --- Health banner: Sonarr / Radarr / Prowlarr / Seerr health, and torrents running while the VPN is down ---
+        let healthBusy = false;
+        async function loadHealthBanner() {
+            const el = document.getElementById('health-banner');
+            if (!el || healthBusy || document.hidden) return;
+            healthBusy = true;
             try {
-                const res = await fetch('/api/media/check', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ mode: mode, recheck: !!recheck })
-                });
-                if (!res.ok) {
-                    const err = await res.json().catch(() => ({}));
-                    alert(`Could not start the media check: ${err.detail || res.status}`);
-                }
-            } catch (e) { console.error("Media check start dropped:", e); }
-            scheduleMediaPoll(300);
-        }
-
-        async function cancelMediaCheck() {
-            if (!confirm('Stop the media check? The previous report is kept and no new report is written.')) return;
-            try {
-                const res = await fetch('/api/media/cancel', { method: 'POST' });
-                if (!res.ok) {
-                    const err = await res.json().catch(() => ({}));
-                    alert(`Cancel failed: ${err.detail || res.status}`);
-                }
-            } catch (e) { console.error("Media check cancel dropped:", e); }
-            scheduleMediaPoll(300);
-        }
-
-        async function updateMediaWidget() {
-            let busy = false;
-            try {
-                const res = await fetch('/api/media/status');
-                if (!res.ok) throw new Error(`HTTP ${res.status}`);
-                const d = await res.json();
-                const el = id => document.getElementById(id);
-                busy = d.status !== 'idle';
-                const lr = d.last_result;
-
-                el('media-mode').disabled = busy;
-                el('media-start').disabled = busy || !d.library_mounted;
-                el('media-start').title = d.library_mounted ? '' : 'Media library is not mounted';
-                el('media-recheck').disabled = busy || !d.library_mounted || !(d.results_total > 0);
-                el('media-cancel').classList.toggle('hidden', !busy);
-                el('media-last').innerText = lr ? `Last run ${lr.finished_at}` : 'Never run';
-
-                el('media-progress').classList.toggle('hidden', !busy);
-                // the summary/list below belong to the previous run while a new scan is going
-                el('media-summary').classList.toggle('opacity-40', busy);
-                el('media-results').classList.toggle('opacity-40', busy);
-                if (busy) {
-                    const deep = d.mode !== 'header';
-                    const pct = d.total > 0 ? Math.min(100, Math.round(d.processed / d.total * 100)) : 0;
-                    const what = d.recheck ? 'Re-checking' : 'Checking';
-                    if (d.status === 'counting') {
-                        el('media-progress-label').innerText = d.recheck ? 'Preparing list...' : 'Counting files...';
-                    } else if (deep) {
-                        el('media-progress-label').innerText = `${what} (${d.mode}): ${d.processed} of ${d.total}`;
-                    } else {
-                        el('media-progress-label').innerText = `${what} headers of ${d.total} files...`;
-                    }
-                    // Header mode prints no per-file progress, so its bar is a full-width "working" bar.
-                    el('media-progress-pct').innerText = (deep && d.status === 'running') ? `${pct}%` : '';
-                    el('media-progress-bar').style.width = `${deep ? pct : 100}%`;
-                    el('media-current').innerText = d.current || '';
-                } else if (lr) {
-                    const labels = { ok: 'Clean', problems: `${lr.problems} problem file(s)`, cancelled: 'Cancelled', error: 'Failed' };
-                    const colors = { ok: 'text-emerald-400', problems: 'text-rose-400', cancelled: 'text-amber-400', error: 'text-rose-400' };
-                    const parts = [
-                        `<span class="${colors[lr.outcome] || 'text-slate-300'} font-bold">${escapeHtml(labels[lr.outcome] || lr.outcome)}</span>`,
-                        lr.mode && lr.mode !== 'unknown' ? escapeHtml(lr.recheck ? `${lr.mode} re-check` : lr.mode) : null,
-                        lr.checked ? `${escapeHtml(lr.checked)} files checked` : null,
-                        `finished ${escapeHtml(lr.finished_at)}`
-                    ].filter(Boolean);
-                    let html = parts.join(' &middot; ');
-                    if (lr.detail) html += `<div class="mt-1 text-[10px] text-rose-300/80 break-words">${escapeHtml(lr.detail)}</div>`;
-                    el('media-summary').innerHTML = html;
-                }
-
-                if (!busy) {
-                    const rows = d.results || [];
-                    const note = d.results_total > rows.length
-                        ? `<div class="text-[10px] text-slate-500 font-mono text-center pt-1">Showing ${rows.length} of ${d.results_total} - full list in the report file</div>` : '';
-                    el('media-results').innerHTML = rows.map(r => {
-                        const slash = r.path.lastIndexOf('/');
-                        const name = slash >= 0 ? r.path.slice(slash + 1) : r.path;
-                        const dir = slash >= 0 ? r.path.slice(0, slash) : '';
-                        const badge = r.reason === 'TOOL_ERROR' ? 'text-amber-400' : 'text-rose-400';
-                        return `
-                        <div class="bg-slate-900/30 px-2.5 py-1.5 rounded border border-slate-700/40 text-[10px] font-mono" title="${escapeHtml(r.path)}">
-                            <div class="flex justify-between items-center gap-2">
-                                <span class="text-slate-200 truncate">${escapeHtml(name)}</span>
-                                <span class="${badge} font-bold shrink-0">${escapeHtml(r.reason)}</span>
-                            </div>
-                            <div class="text-slate-500 truncate">${escapeHtml(dir)}</div>
-                            ${r.detail ? `<div class="text-slate-400 truncate" title="${escapeHtml(r.detail)}">${escapeHtml(r.detail)}</div>` : ''}
-                        </div>`;
-                    }).join('') + note;
-                }
+                const res = await fetch('/api/arr/health');
+                if (!res.ok) { el.classList.add('hidden'); return; }
+                const items = (await res.json()).items || [];
+                if (!items.length) { el.classList.add('hidden'); return; }
+                const hasError = items.some(i => i.level === 'error');
+                el.className = 'mb-4 sm:mb-6 rounded-xl border px-4 py-3 text-xs font-mono space-y-1.5 ' +
+                    (hasError ? 'border-rose-500/40 bg-rose-500/10 text-rose-300' : 'border-amber-500/40 bg-amber-500/10 text-amber-300');
+                el.innerHTML = items.map(i => `<div class="flex flex-wrap gap-x-2 items-baseline">
+                    <i data-lucide="${i.level === 'error' ? 'octagon-alert' : 'triangle-alert'}" class="w-3.5 h-3.5 shrink-0 self-center"></i>
+                    <span class="font-bold shrink-0">${escapeHtml(i.source)}</span>
+                    <span class="break-words min-w-0">${escapeHtml(i.message)}</span>
+                    ${i.url ? `<a href="${escapeHtml(i.url)}" target="_blank" rel="noopener noreferrer" class="underline shrink-0">details</a>` : ''}
+                </div>`).join('');
+                lucide.createIcons();
             } catch (e) {
-                console.error("Media status update dropped:", e);
+                el.classList.add('hidden');   // a dashboard hiccup isn't a Sonarr problem
             } finally {
-                scheduleMediaPoll(busy ? 1500 : 30000);
+                healthBusy = false;
             }
         }
 
@@ -1455,13 +1365,13 @@ async function updatePiholeData() {
 
         // Mobile stacking order (desktop keeps its three-column layout). Lower = higher on the page.
         const MOBILE_ORDER = [
-            'active-streams', 'hardware-controls', 'core-services-daemon', 'system-hardware',
-            'network-protection', 'bittorrent-engine', 'tunnel-routing-topology', 'media-integrity',
+            'hardware-controls', 'core-services-daemon', 'system-hardware',
+            'network-protection', 'tunnel-routing-topology',
             'process-monitor', 'package-manager', 'public-ip', 'pi-hole-updates',
             'system-compute-timeline', 'i-o-throughput-history-kb-s'
         ];
         // On a phone these start open the first time; everything else starts minimized.
-        const MOBILE_DEFAULT_OPEN = new Set(['active-streams', 'core-services-daemon']);
+        const MOBILE_DEFAULT_OPEN = new Set(['core-services-daemon']);
 
         const CHEVRON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
 
@@ -1572,8 +1482,10 @@ async function updatePiholeData() {
         updatePackagesSection();
         updatePiholeData();
         refreshPublicIp(); // one-time on page load only — no recurring polling after this
+        loadSpeedtestLast(); // shows the previous result only; a test never starts on its own
         loadWindscribeLocations().then(loadWindscribeStatus); // status needs the dropdown populated first
-        updateMediaWidget();
+        loadHealthBanner();
+        setInterval(loadHealthBanner, 30000);
         lucide.createIcons();
     </script>
 </body>
