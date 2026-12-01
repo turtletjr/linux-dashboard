@@ -1031,13 +1031,33 @@ SPEEDTEST_UP_CHUNK = b"\0" * (2 * 1024 * 1024)
 speedtest_lock = asyncio.Lock()
 speedtest_last_result: Optional[Dict[str, Any]] = None
 
+def _describe_speedtest_error(e: BaseException) -> str:
+    """Human-readable reason for the widget (the old catch-all always said 'couldn't reach')."""
+    if isinstance(e, httpx.HTTPStatusError):
+        code = e.response.status_code
+        if code == 429:
+            return "Cloudflare rate-limited the test (HTTP 429) — wait a few minutes and retry"
+        return f"Cloudflare answered HTTP {code}"
+    if isinstance(e, (httpx.ConnectError, httpx.ConnectTimeout)):
+        return f"couldn't connect to speed.cloudflare.com ({type(e).__name__}: {e})"
+    if isinstance(e, httpx.TimeoutException):
+        return f"connection stalled mid-test ({type(e).__name__})"
+    return f"{type(e).__name__}: {e}"
+
 async def _speedtest_latency(client: httpx.AsyncClient) -> Dict[str, float]:
     samples: List[float] = []
-    for _ in range(7):
-        t0 = time.perf_counter()
-        res = await client.get(SPEEDTEST_DOWN_URL, params={"bytes": 0})
-        res.raise_for_status()
-        samples.append((time.perf_counter() - t0) * 1000.0)
+    last_exc: Optional[BaseException] = None
+    for _ in range(8):
+        try:
+            t0 = time.perf_counter()
+            res = await client.get(SPEEDTEST_DOWN_URL, params={"bytes": 0})
+            res.raise_for_status()
+            samples.append((time.perf_counter() - t0) * 1000.0)
+        except httpx.HTTPError as e:   # tolerate a dropped sample; fail only if too few succeed
+            last_exc = e
+            await asyncio.sleep(0.3)
+    if len(samples) < 4:
+        raise last_exc or RuntimeError("no latency samples")
     samples = samples[1:]   # the first request pays the DNS + TLS handshake
     diffs = [abs(a - b) for a, b in zip(samples, samples[1:])]
     return {"ping_ms": min(samples), "jitter_ms": sum(diffs) / len(diffs)}
@@ -1047,19 +1067,27 @@ async def _speedtest_download(client: httpx.AsyncClient) -> float:
     deadline = start + SPEEDTEST_DOWN_SECONDS
     total = 0
     mark: Optional[tuple] = None   # (time, bytes) once the warm-up window has passed
+    first_exc: Optional[BaseException] = None
 
     async def worker():
         nonlocal total, mark
+        nonlocal first_exc
         while time.perf_counter() < deadline:
-            async with client.stream("GET", SPEEDTEST_DOWN_URL, params={"bytes": 25_000_000}) as res:
-                res.raise_for_status()
-                async for chunk in res.aiter_bytes(65536):
-                    total += len(chunk)
-                    now = time.perf_counter()
-                    if mark is None and now - start >= SPEEDTEST_WARMUP_SECONDS:
-                        mark = (now, total)
-                    if now >= deadline:
-                        return
+            try:
+                async with client.stream("GET", SPEEDTEST_DOWN_URL, params={"bytes": 25_000_000}) as res:
+                    res.raise_for_status()
+                    async for chunk in res.aiter_bytes(65536):
+                        total += len(chunk)
+                        now = time.perf_counter()
+                        if mark is None and now - start >= SPEEDTEST_WARMUP_SECONDS:
+                            mark = (now, total)
+                        if now >= deadline:
+                            return
+            except httpx.HTTPError as e:   # one stream dying shouldn't kill the whole test
+                first_exc = first_exc or e
+                if isinstance(e, httpx.HTTPStatusError):
+                    return   # 429/403 won't fix itself by hammering
+                await asyncio.sleep(0.5)
 
     await asyncio.gather(*(worker() for _ in range(SPEEDTEST_STREAMS)))
     end = time.perf_counter()
@@ -1068,7 +1096,7 @@ async def _speedtest_download(client: httpx.AsyncClient) -> float:
     else:
         elapsed, nbytes = end - start, total
     if nbytes <= 0 or elapsed <= 0:
-        raise RuntimeError("download returned no data")
+        raise first_exc or RuntimeError("download returned no data")
     return nbytes * 8 / elapsed / 1e6
 
 async def _speedtest_upload(client: httpx.AsyncClient) -> float:
@@ -1076,19 +1104,27 @@ async def _speedtest_upload(client: httpx.AsyncClient) -> float:
     deadline = start + SPEEDTEST_UP_SECONDS
     total = 0
     last_done = start
+    first_exc: Optional[BaseException] = None
 
     async def worker():
-        nonlocal total, last_done
+        nonlocal total, last_done, first_exc
         while time.perf_counter() < deadline:
-            res = await client.post(SPEEDTEST_UP_URL, content=SPEEDTEST_UP_CHUNK)
-            res.raise_for_status()
+            try:
+                res = await client.post(SPEEDTEST_UP_URL, content=SPEEDTEST_UP_CHUNK)
+                res.raise_for_status()
+            except httpx.HTTPError as e:
+                first_exc = first_exc or e
+                if isinstance(e, httpx.HTTPStatusError):
+                    return
+                await asyncio.sleep(0.5)
+                continue
             total += len(SPEEDTEST_UP_CHUNK)   # count only fully completed uploads
             last_done = time.perf_counter()
 
     await asyncio.gather(*(worker() for _ in range(SPEEDTEST_STREAMS)))
     elapsed = last_done - start
     if total <= 0 or elapsed <= 0:
-        raise RuntimeError("upload completed no data")
+        raise first_exc or RuntimeError("upload completed no data")
     return total * 8 / elapsed / 1e6
 
 async def run_speedtest() -> Dict[str, Any]:
@@ -1820,7 +1856,7 @@ async def post_speedtest():
             result = await run_speedtest()
         except Exception as e:
             print(f"[Speedtest Exception]: {e!r}")
-            raise HTTPException(status_code=502, detail="Speed test failed — couldn't reach speed.cloudflare.com")
+            raise HTTPException(status_code=502, detail=f"Speed test failed — {_describe_speedtest_error(e)}")
     return {"result": result, "running": False}
 
 @app.get("/api/windscribe/locations")
