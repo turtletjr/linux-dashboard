@@ -1130,9 +1130,15 @@ async def _speedtest_upload(client: httpx.AsyncClient) -> float:
 async def run_speedtest() -> Dict[str, Any]:
     global speedtest_last_result
     async with httpx.AsyncClient(timeout=httpx.Timeout(15.0), follow_redirects=True) as client:
-        latency = await _speedtest_latency(client)
-        down = await _speedtest_download(client)
-        up = await _speedtest_upload(client)
+        phase = "ping"
+        try:
+            latency = await _speedtest_latency(client)
+            phase = "download"
+            down = await _speedtest_download(client)
+            phase = "upload"
+            up = await _speedtest_upload(client)
+        except Exception as e:
+            raise RuntimeError(f"{phase} phase: {_describe_speedtest_error(e)}") from e
     speedtest_last_result = {
         "download_mbps": round(down, 1),
         "upload_mbps": round(up, 1),
@@ -1856,7 +1862,7 @@ async def post_speedtest():
             result = await run_speedtest()
         except Exception as e:
             print(f"[Speedtest Exception]: {e!r}")
-            raise HTTPException(status_code=502, detail=f"Speed test failed — {_describe_speedtest_error(e)}")
+            raise HTTPException(status_code=502, detail=f"Speed test failed — {e}" if isinstance(e, RuntimeError) else f"Speed test failed — {_describe_speedtest_error(e)}")
     return {"result": result, "running": False}
 
 @app.get("/api/windscribe/locations")
