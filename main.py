@@ -1664,12 +1664,20 @@ async def toggle_active_subtitles(payload: SubtitleToggleRequest):
         except Exception as e:
             raise HTTPException(status_code=500, detail=f"Jellyfin subtitle toggle error: {str(e)}") from None
 
-@app.get("/api/dashboard/metrics")
-async def get_dashboard_metrics():
-    cpu, ram, cpu_cores = await get_cpu_ram_payload()
-    
-    disks_payload = {}
+# --- Disk snapshot -----------------------------------------------------------
+# statvfs()/os.path.exists() on a mount can block for a long time when a drive
+# (e.g. the NTFS media disk) is spinning up, remounting or erroring. They used
+# to run directly inside the async metrics handler, so one stalled disk froze
+# the whole event loop and every endpoint with it. The work now runs in a worker
+# thread, at most one at a time, with a short timeout: if the disk is slow the
+# handler returns the last good snapshot instead of hanging.
+DISKS_CACHE_TTL = 5.0     # seconds a snapshot is reused before refreshing
+DISKS_WAIT_TIMEOUT = 1.5  # max seconds a request waits for a fresh snapshot
+_disks_cache: Dict[str, Any] = {"disks": {}, "unmounted": [], "ts": 0.0}
+_disks_task: Optional["asyncio.Task"] = None
 
+def _collect_disks_sync():
+    disks_payload = {}
     try:
         mounts = read_mounts()
     except Exception:
@@ -1699,12 +1707,40 @@ async def get_dashboard_metrics():
                     "can_unmount": path not in PROTECTED_MOUNTS,
                     "smart": lookup_smart(base_drive),
                 }
-            except Exception: pass
+            except Exception:
+                pass
 
     try:
         unmounted_drives = read_unmounted_fstab_drives({m["mount_point"] for m in mounts})
     except Exception:
         unmounted_drives = []
+    return disks_payload, unmounted_drives
+
+def _store_disks_result(task: "asyncio.Task") -> None:
+    # Runs even if the request that started the task already gave up waiting,
+    # so a slow-but-finishing disk still refreshes the cache.
+    if task.cancelled() or task.exception() is not None:
+        return
+    disks, unmounted = task.result()
+    _disks_cache.update(disks=disks, unmounted=unmounted, ts=time.monotonic())
+
+async def get_disks_snapshot():
+    global _disks_task
+    if time.monotonic() - _disks_cache["ts"] < DISKS_CACHE_TTL:
+        return _disks_cache["disks"], _disks_cache["unmounted"]
+    if _disks_task is None or _disks_task.done():
+        _disks_task = asyncio.create_task(asyncio.to_thread(_collect_disks_sync))
+        _disks_task.add_done_callback(_store_disks_result)
+    try:
+        await asyncio.wait_for(asyncio.shield(_disks_task), timeout=DISKS_WAIT_TIMEOUT)
+    except Exception:
+        pass  # slow or failed: fall through to the last good snapshot
+    return _disks_cache["disks"], _disks_cache["unmounted"]
+
+@app.get("/api/dashboard/metrics")
+async def get_dashboard_metrics():
+    cpu, ram, cpu_cores = await get_cpu_ram_payload()
+    disks_payload, unmounted_drives = await get_disks_snapshot()
 
 # --- WireGuard / Tailscale / qBittorrent / Jellyfin telemetry ---
     # All of this now comes straight from the caches populated by

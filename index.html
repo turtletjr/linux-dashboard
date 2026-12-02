@@ -1470,6 +1470,27 @@ async function updatePiholeData() {
         fetchPiholeUpdates();
         setInterval(fetchPiholeUpdates, 600000);
 
+        // setInterval fires on schedule whether or not the previous fetch has come back.
+        // If the server stalls for a couple of minutes, that queues dozens of requests
+        // that all land at once when it recovers (and make the stall worse). Wrap each
+        // poller so a new run is skipped while the last is still in flight (with a 15s
+        // escape hatch for a request that never returns) or while the tab is hidden.
+        function noOverlap(fn) {
+            let startedAt = 0;
+            return async function (...args) {
+                if (document.hidden) return;
+                if (startedAt && Date.now() - startedAt < 15000) return;
+                startedAt = Date.now();
+                try { return await fn(...args); } finally { startedAt = 0; }
+            };
+        }
+        updateDashboard = noOverlap(updateDashboard);
+        updateServicesList = noOverlap(updateServicesList);
+        updateProcessMonitor = noOverlap(updateProcessMonitor);
+        updatePiholeData = noOverlap(updatePiholeData);
+        loadWindscribeStatus = noOverlap(loadWindscribeStatus);
+        loadHealthBanner = noOverlap(loadHealthBanner);
+
         setInterval(updateDashboard, 2000);
         setInterval(updateServicesList, 4000);
         setInterval(updateProcessMonitor, 4000);
