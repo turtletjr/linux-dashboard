@@ -1456,11 +1456,100 @@ async def update_service_telemetry_loop():
 
         await asyncio.sleep(TELEMETRY_POLL_INTERVAL)
 
+def _sample_processes(now: float, service_pid_map: Dict[int, str]) -> List[Dict[str, Any]]:
+    """Blocking /proc scan. Runs in a worker thread: reading /proc/<pid>/cmdline
+    (and friends) takes the target's mmap lock, so a process stuck in the kernel
+    (e.g. qbittorrent-nox throttled writing to the ntfs3 media drive) can block
+    these reads for minutes. Done on the event loop, that froze the whole server."""
+    total_mem_kb = 0
+    try:
+        with open("/proc/meminfo", "r") as f:
+            for line in f:
+                if line.startswith("MemTotal:"):
+                    total_mem_kb = int(line.split()[1])
+                    break
+    except Exception:
+        pass
+
+    current_pids = set()
+    rows: List[Dict[str, Any]] = []
+
+    for entry in os.listdir("/proc"):
+        if not entry.isdigit():
+            continue
+        pid = int(entry)
+        current_pids.add(pid)
+
+        try:
+            comm, state, utime, stime = read_process_stat(pid)
+        except Exception:
+            continue  # process likely exited mid-scan; skip it this cycle
+
+        total_ticks = utime + stime
+        prev = _process_prev_ticks.get(pid)
+        cpu_percent = 0.0
+        if prev:
+            tick_delta = total_ticks - prev["ticks"]
+            time_delta = now - prev["time"]
+            if time_delta > 0:
+                cpu_percent = max(0.0, round((tick_delta / _CLK_TCK) / time_delta * 100, 1))
+        _process_prev_ticks[pid] = {"ticks": total_ticks, "time": now}
+
+        mem_kb = get_process_rss_kb(pid)
+        mem_percent = round((mem_kb / total_mem_kb) * 100, 1) if total_mem_kb > 0 else 0.0
+
+        streak = _process_streaks.setdefault(pid, {"d_state": 0, "high_cpu": 0})
+        streak["d_state"] = streak["d_state"] + 1 if state == HANG_STATE_CHAR else 0
+        streak["high_cpu"] = streak["high_cpu"] + 1 if cpu_percent >= HIGH_CPU_THRESHOLD else 0
+
+        is_hanging = streak["d_state"] >= HANG_SUSTAIN_CYCLES
+        is_high_cpu = streak["high_cpu"] >= HIGH_CPU_SUSTAIN_CYCLES
+
+        # Never surface the init process or this dashboard's own process as actionable
+        if pid in (1, os.getpid()):
+            continue
+        # Skip idle noise so the list stays focused on what matters
+        if cpu_percent <= 0.1 and mem_percent < 0.5 and not is_hanging and not is_high_cpu:
+            continue
+
+        rows.append({
+            "pid": pid,
+            "name": comm,
+            "cmd": get_process_cmdline(pid, comm),
+            "cpu_percent": cpu_percent,
+            "mem_percent": mem_percent,
+            "state": state,
+            "is_hanging": is_hanging,
+            "is_high_cpu": is_high_cpu,
+            "service": service_pid_map.get(pid)
+        })
+
+    # prune tracking state for processes that have since exited
+    for stale_pid in list(_process_prev_ticks.keys()):
+        if stale_pid not in current_pids:
+            _process_prev_ticks.pop(stale_pid, None)
+            _process_streaks.pop(stale_pid, None)
+
+    rows.sort(key=lambda r: (r["is_hanging"], r["is_high_cpu"], r["cpu_percent"]), reverse=True)
+    return rows[:PROCESS_LIST_LIMIT]
+
+_process_sample_task: Optional["asyncio.Task"] = None
+
+def _store_process_rows(task: "asyncio.Task") -> None:
+    global process_cache
+    if task.cancelled():
+        return
+    exc = task.exception()
+    if exc is not None:
+        print(f"[Process Monitor Loop Exception]: {exc}")
+        return
+    process_cache = task.result()
+
 async def update_process_metrics_loop():
     """Samples /proc every PROCESS_POLL_INTERVAL seconds, computing per-process
     CPU% from tick deltas (same approach as the overall/per-core CPU calc) and
     flagging processes that are sustained-hot or stuck in uninterruptible sleep."""
-    global process_cache
+    global _process_sample_task
     global _service_pid_cache, _service_pid_cycle_count
     while True:
         try:
@@ -1473,77 +1562,12 @@ async def update_process_metrics_loop():
             _service_pid_cycle_count += 1
             service_pid_map = _service_pid_cache
 
-            total_mem_kb = 0
-            try:
-                with open("/proc/meminfo", "r") as f:
-                    for line in f:
-                        if line.startswith("MemTotal:"):
-                            total_mem_kb = int(line.split()[1])
-                            break
-            except Exception:
-                pass
-
-            current_pids = set()
-            rows: List[Dict[str, Any]] = []
-
-            for entry in os.listdir("/proc"):
-                if not entry.isdigit():
-                    continue
-                pid = int(entry)
-                current_pids.add(pid)
-
-                try:
-                    comm, state, utime, stime = read_process_stat(pid)
-                except Exception:
-                    continue  # process likely exited mid-scan; skip it this cycle
-
-                total_ticks = utime + stime
-                prev = _process_prev_ticks.get(pid)
-                cpu_percent = 0.0
-                if prev:
-                    tick_delta = total_ticks - prev["ticks"]
-                    time_delta = now - prev["time"]
-                    if time_delta > 0:
-                        cpu_percent = max(0.0, round((tick_delta / _CLK_TCK) / time_delta * 100, 1))
-                _process_prev_ticks[pid] = {"ticks": total_ticks, "time": now}
-
-                mem_kb = get_process_rss_kb(pid)
-                mem_percent = round((mem_kb / total_mem_kb) * 100, 1) if total_mem_kb > 0 else 0.0
-
-                streak = _process_streaks.setdefault(pid, {"d_state": 0, "high_cpu": 0})
-                streak["d_state"] = streak["d_state"] + 1 if state == HANG_STATE_CHAR else 0
-                streak["high_cpu"] = streak["high_cpu"] + 1 if cpu_percent >= HIGH_CPU_THRESHOLD else 0
-
-                is_hanging = streak["d_state"] >= HANG_SUSTAIN_CYCLES
-                is_high_cpu = streak["high_cpu"] >= HIGH_CPU_SUSTAIN_CYCLES
-
-                # Never surface the init process or this dashboard's own process as actionable
-                if pid in (1, os.getpid()):
-                    continue
-                # Skip idle noise so the list stays focused on what matters
-                if cpu_percent <= 0.1 and mem_percent < 0.5 and not is_hanging and not is_high_cpu:
-                    continue
-
-                rows.append({
-                    "pid": pid,
-                    "name": comm,
-                    "cmd": get_process_cmdline(pid, comm),
-                    "cpu_percent": cpu_percent,
-                    "mem_percent": mem_percent,
-                    "state": state,
-                    "is_hanging": is_hanging,
-                    "is_high_cpu": is_high_cpu,
-                    "service": service_pid_map.get(pid)
-                })
-
-            # prune tracking state for processes that have since exited
-            for stale_pid in list(_process_prev_ticks.keys()):
-                if stale_pid not in current_pids:
-                    _process_prev_ticks.pop(stale_pid, None)
-                    _process_streaks.pop(stale_pid, None)
-
-            rows.sort(key=lambda r: (r["is_hanging"], r["is_high_cpu"], r["cpu_percent"]), reverse=True)
-            process_cache = rows[:PROCESS_LIST_LIMIT]
+            # Scan in a worker thread and never wait on it here; if a previous scan is
+            # still stuck on a wedged process, skip this cycle rather than pile up threads.
+            if _process_sample_task is None or _process_sample_task.done():
+                _process_sample_task = asyncio.create_task(
+                    asyncio.to_thread(_sample_processes, now, service_pid_map))
+                _process_sample_task.add_done_callback(_store_process_rows)
         except Exception as e:
             print(f"[Process Monitor Loop Exception]: {str(e)}")
 
