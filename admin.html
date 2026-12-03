@@ -1,0 +1,145 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>{{DASHBOARD_NAME}} – Ideas Board</title>
+<meta name="robots" content="noindex,nofollow">
+<style>
+  :root { --bg:#0f1419; --col:#171e26; --card:#1f2832; --line:#2a3542; --txt:#e6edf3; --mut:#8b98a5; }
+  * { box-sizing:border-box; }
+  body { margin:0; background:var(--bg); color:var(--txt); font:14px/1.45 system-ui,-apple-system,Segoe UI,sans-serif; }
+  header { padding:20px 24px 8px; display:flex; flex-wrap:wrap; gap:12px 24px; align-items:flex-end; justify-content:space-between; }
+  h1 { margin:0 0 4px; font-size:20px; }
+  header p { margin:0; color:var(--mut); max-width:760px; }
+  form { display:flex; gap:6px; }
+  input { background:var(--card); color:var(--txt); border:1px solid var(--line); border-radius:6px; padding:6px 10px; min-width:220px; font:inherit; }
+  button { background:#2b6cb0; color:#fff; border:0; border-radius:6px; padding:6px 12px; font:inherit; cursor:pointer; }
+  .board { display:grid; grid-template-columns:repeat(6,minmax(250px,1fr)); gap:14px; padding:16px 24px 24px; overflow-x:auto; align-items:start; }
+  .col { background:var(--col); border:1px solid var(--line); border-radius:10px; padding:10px; min-height:140px; min-width:0; }
+  .col.over { outline:2px dashed #4da3ff; }
+  .col h2 { margin:2px 4px 10px; font-size:12.5px; letter-spacing:.04em; text-transform:uppercase; display:flex; justify-content:space-between; align-items:center; gap:6px; }
+  .col h2 span.n { background:var(--card); border-radius:99px; padding:1px 8px; color:var(--mut); font-size:12px; }
+  .card { background:var(--card); border:1px solid var(--line); border-left:4px solid var(--c,#4da3ff); border-radius:8px; padding:10px 12px; margin-bottom:9px; cursor:grab; }
+  .card.drag { opacity:.4; }
+  .card h3 { margin:0 0 4px; font-size:14px; display:flex; gap:8px; justify-content:space-between; align-items:flex-start; }
+  .card p { margin:0 0 6px; color:#c3ced8; font-size:13px; }
+  .chk { flex:none; width:22px; height:22px; border-radius:50%; border:2px solid var(--mut); background:transparent; padding:0; color:#fff; font-size:13px; line-height:1; }
+  .chk:hover { border-color:#3fb950; background:#238636; }
+  .done .chk { border-color:#3fb950; background:#238636; }
+  .done h3 span { text-decoration:line-through; color:var(--mut); }
+  .meta { display:flex; flex-wrap:wrap; gap:6px; align-items:center; font-size:11.5px; color:var(--mut); }
+  .tag { border:1px solid var(--line); border-radius:99px; padding:0 7px; }
+  .repo { margin:6px 0 0; font-size:12px; padding:5px 8px; border-radius:6px; background:#141b22; border:1px solid var(--line); color:#b4c0cc; }
+  .repo b { margin-right:4px; }
+  .k-ok b{color:#3fb950} .k-warn b{color:#f0b429} .k-no b{color:#e5534b} .k-unk b{color:#8b98a5}
+  .c-idea{--c:#4da3ff} .c-branch{--c:#a371f7} .c-test{--c:#f0b429} .c-open{--c:#e5534b} .c-park{--c:#9aa5b1} .c-done{--c:#3fb950}
+  footer { padding:0 24px 28px; color:var(--mut); font-size:12.5px; max-width:900px; }
+  #note { color:var(--mut); font-size:12px; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>{{DASHBOARD_NAME}} – Ideas Board</h1>
+    <p>Seeded from a repo check on 2026-12-02. Tick a card (or drag it to Done) to mark it complete. Changes are saved on this server.</p>
+  </div>
+  <form id="add"><input id="newt" placeholder="Add an idea…" autocomplete="off"><button>Add</button></form>
+</header>
+<main class="board" id="board"></main>
+<footer><span id="note"></span><br>Repo status is read from the code and git history only. It can't show what is installed or running on GreenPlanet, which is why "In main" cards stay under needs testing until you tick them.</footer>
+
+<script type="application/json" id="state">[{"id": 4, "col": "idea", "t": "Face ID for dashboard login", "d": "Only ever floated, alongside the mobile pass. Would sit on top of the current HTTP Basic Auth.", "m": ["2026-10-12", "Security"], "k": "no", "r": "Not in the repo: no passkey/WebAuthn code and no commits."}, {"id": 5, "col": "idea", "t": "Wire Radarr and Seerr together", "d": "Stated next step after installing both natively (Radarr :7878, Seerr :5055). The dashboard side exists; the link between the two apps is configured inside them.", "m": ["2026-11-27", "Media stack"], "k": "unk", "r": "Lives in Radarr/Seerr settings, so the repo can't confirm it."}, {"id": 14, "col": "branch", "t": "Speed test error fix", "d": "Reports the real failure (429/403, connect error, stall) instead of 'couldn't reach speed.cloudflare.com', retries dropped samples, names the phase that failed. This is the fix for the intermittent failures.", "m": ["2026-12-01", "fix/speedtest-errors"], "k": "warn", "r": "2 commits ahead of main, not merged (727270c, bb2d721)."}, {"id": 20, "col": "branch", "t": "Dashboard stalls fix", "d": "Disk stats moved off the event loop with a 5s cache, pollers skip while a request is in flight or the tab is hidden, and the /proc scan runs in a worker thread.", "m": ["2026-12-02", "fix/dashboard-stalls"], "k": "warn", "r": "2 commits ahead of main, not merged (7c27474, 2ca4428). New since the earlier notes."}, {"id": 21, "col": "branch", "t": "Subtitle toggle fix", "d": "Sends the subtitle Index as a string and shows Jellyfin errors in the UI.", "m": ["2026-12-02", "fix/subtitle-toggle"], "k": "warn", "r": "1 commit ahead of main, not merged (1b89c16). New since the earlier notes."}, {"id": 1, "col": "test", "t": "Drop-in Windscribe .conf locations", "d": "windscribe-switch now accepts a raw Windscribe .conf (Windscribe-Boston-Harvard-WG.conf becomes Boston-Harvard); a .conf wins over a same-named .env.", "m": ["2026-11-21", "Windscribe"], "k": "ok", "r": "In main: windscribe-switch is in the repo with .conf support. History shows add/revert churn on 11-21, so confirm the copy in /usr/local/bin is the new one."}, {"id": 7, "col": "test", "t": "Multi-TV support", "d": "Saved TV list, Find TVs button (LAN + Tailscale), in-widget pairing, shared TV selector.", "m": ["2026-11-20", "TV remote"], "k": "ok", "r": "In main (ee16466, tools/find_tvs.py, tv_discovery.py). Not confirmed on GreenPlanet."}, {"id": 8, "col": "test", "t": "Open on TV: series page button", "d": "A plain Open button for TV series that goes to the show's page in Wholphin.", "m": ["2026-11-21", "TV remote"], "k": "ok", "r": "In main (fd86c8e). Not confirmed on GreenPlanet."}, {"id": 9, "col": "test", "t": "Sonarr / Prowlarr widgets", "d": "Add Media, Download Queue joined to qBittorrent, health banner, Upcoming Episodes. Needs SONARR_* and PROWLARR_* in .env.", "m": ["2026-11-26", "Media stack"], "k": "ok", "r": "In main (ed706c2, 21c586c, 8f130cd)."}, {"id": 10, "col": "test", "t": "Radarr + Seerr integration", "d": "Shows/Movies switch, Media Requests (approve/decline), combined queue, wider health banner. Needs RADARR_* and SEERR_* in .env.", "m": ["2026-11-27", "Media stack"], "k": "ok", "r": "In main (08a4984); both appear in .env.example."}, {"id": 11, "col": "test", "t": "Layout moves and /media page", "d": "System Hardware, Media Integrity and Core Services moved; Media became its own page; DASHBOARD_NAME setting.", "m": ["2026-11-29", "UI"], "k": "ok", "r": "In main (3122ad6, media.html)."}, {"id": 12, "col": "test", "t": "Public IP: speed test, providers, auto-refresh", "d": "On-demand speed test, four IP providers with failure reason, auto-refresh on WireGuard location change, Core Services action feedback.", "m": ["2026-11-28", "Networking"], "k": "ok", "r": "In main (aa2d1d7, 57e13a1, 19e6f13). The speed test is the part with the open bug."}, {"id": 15, "col": "open", "t": "Pi-hole FTL lockups", "d": "pihole-FTL keeps locking up with high CPU on Debian trixie. Logs were shared for analysis; no root cause recorded.", "m": ["2026-11", "Pi-hole"], "k": "unk", "r": "Outside the repo."}, {"id": 22, "col": "open", "t": "Media drive stalls (NTFS via ntfs3)", "d": "The stalls commit message says qbittorrent-nox sat in D state for 240+ seconds on ntfs3 mmap writeback. The branch stops the dashboard freezing, but the drive behaviour itself is untouched.", "m": ["2026-12-02", "Media drive"], "k": "warn", "r": "Found in the commit messages of fix/dashboard-stalls, not in your earlier notes."}, {"id": 17, "col": "park", "t": "SSH terminal widget", "d": "Partially built, removed at your request. Kept on purpose: a bad idea today can be a good one later.", "m": ["Removed", "Widget"], "k": "ok", "r": "Confirmed gone from main."}, {"id": 18, "col": "park", "t": "Cast from Jellyfin panel to TV", "d": "Jellyfin play commands are ignored by Wholphin 1.1.1. Replaced by the 'Open on TV' details-page flow. Revisit if Wholphin adds support.", "m": ["2026-11", "TV remote"], "k": "ok", "r": "Cast code was replaced by Open on TV (951a2bc)."}, {"id": 19, "col": "park", "t": "Episode drill-down in Open on TV", "d": "Dropped in favour of a single Open button to the show page.", "m": ["2026-11-21", "TV remote"], "k": "ok", "r": "Matches fd86c8e."}, {"id": 2, "col": "done", "t": "Every widget minimizable", "d": "Cosmetic/QoL pass; Media Integrity widget was the base.", "m": ["2026-10-12", "UI"], "k": "ok", "r": "Done: 142ad28 is in main (minimize code in index.html and media.html).", "done": "2026-10-12"}, {"id": 3, "col": "done", "t": "Mobile-friendly layout", "d": "Phone-friendly version of the dashboard, same commit as the minimize pass.", "m": ["2026-10-12", "UI"], "k": "ok", "r": "Done: 142ad28 is in main, with @media rules in both pages. Worth a look on a phone.", "done": "2026-10-12"}, {"id": 6, "col": "done", "t": "Replace placeholder credentials", "d": "The changeme defaults are gone from .env.example; all keys are blank.", "m": ["Housekeeping", "Security"], "k": "ok", "r": "Done in the repo. Your real .env on the Pi isn't visible from here.", "done": "2026-12-02"}, {"id": 13, "col": "done", "t": "Merge feature/tv-remote into main", "d": "All of feature/tv-remote is in main (8d0c3f3); the branch has nothing left to merge.", "m": ["2026-11-29", "Git"], "k": "ok", "r": "Done: 0 commits ahead of main.", "done": "2026-11-29"}]</script>
+<script>
+const COLS = [
+  {id:"idea",title:"Ideas / Backlog",cls:"c-idea"},
+  {id:"branch",title:"Branch, not merged",cls:"c-branch"},
+  {id:"test",title:"In main, needs testing",cls:"c-test"},
+  {id:"open",title:"Open threads",cls:"c-open"},
+  {id:"park",title:"Parked / Shelved",cls:"c-park"},
+  {id:"done",title:"Done",cls:"c-done"}
+];
+const LABEL = {ok:"Repo",warn:"Repo",no:"Repo",unk:"Repo"};
+let state = JSON.parse(document.getElementById("state").textContent);
+let saveTimer = null;
+
+const board = document.getElementById("board");
+let dragId = null;
+
+function today(){ return new Date().toISOString().slice(0,10); }
+function move(id, col){
+  const c = state.find(x=>x.id===id); if(!c || c.col===col) return;
+  c.col = col;
+  if (col==="done") c.done = today(); else delete c.done;
+  changed();
+}
+function changed(){ render(); persist(); }
+
+const STATE_URL = location.pathname.replace(/\/+$/, "") + "/state";
+let saveFailed = false;
+function persist(){
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(async ()=>{
+    try {
+      const res = await fetch(STATE_URL, {method:"PUT", headers:{"Content-Type":"application/json"}, body:JSON.stringify({cards:state})});
+      if (!res.ok) throw new Error(res.status);
+      document.getElementById("note").textContent = "Saved on the server " + new Date().toLocaleTimeString() + ".";
+    } catch(e) {
+      document.getElementById("note").textContent = "Couldn't save to the server, so this change only lives in this tab.";
+    }
+  }, 500);
+}
+
+function render(){
+  board.innerHTML = "";
+  COLS.forEach(col=>{
+    const items = state.filter(c=>c.col===col.id);
+    const el = document.createElement("section");
+    el.className = "col";
+    const h = document.createElement("h2");
+    h.innerHTML = "<span></span><span class='n'></span>";
+    h.firstChild.textContent = col.title; h.lastChild.textContent = items.length;
+    el.appendChild(h);
+    el.addEventListener("dragover",e=>{e.preventDefault(); el.classList.add("over");});
+    el.addEventListener("dragleave",()=>el.classList.remove("over"));
+    el.addEventListener("drop",e=>{e.preventDefault(); el.classList.remove("over"); if(dragId!=null) move(dragId,col.id);});
+    items.forEach(c=>{
+      const k = document.createElement("article");
+      k.className = "card "+col.cls; k.draggable = true;
+      const h3 = document.createElement("h3");
+      const ts = document.createElement("span"); ts.textContent = c.t;
+      const b = document.createElement("button"); b.className="chk"; b.type="button";
+      b.title = col.id==="done" ? "Reopen" : "Mark complete";
+      b.textContent = col.id==="done" ? "✓" : "";
+      b.addEventListener("click",()=>move(c.id, col.id==="done" ? "idea" : "done"));
+      h3.append(ts,b); k.appendChild(h3);
+      const p = document.createElement("p"); p.textContent = c.d; k.appendChild(p);
+      const m = document.createElement("div"); m.className="meta";
+      (c.m||[]).concat(c.done ? ["completed "+c.done] : []).forEach(x=>{ const s=document.createElement("span"); s.className="tag"; s.textContent=x; m.appendChild(s); });
+      k.appendChild(m);
+      if (c.r) { const r=document.createElement("div"); r.className="repo k-"+(c.k||"unk"); const bb=document.createElement("b"); bb.textContent="Repo:"; r.append(bb, document.createTextNode(c.r)); k.appendChild(r); }
+      k.addEventListener("dragstart",()=>{dragId=c.id; k.classList.add("drag");});
+      k.addEventListener("dragend",()=>{k.classList.remove("drag"); dragId=null;});
+      el.appendChild(k);
+    });
+    board.appendChild(el);
+  });
+}
+
+document.getElementById("add").addEventListener("submit",e=>{
+  e.preventDefault();
+  const i = document.getElementById("newt"), t = i.value.trim(); if(!t) return;
+  state.push({id:Math.max(0,...state.map(c=>c.id))+1,col:"idea",t,d:"",m:[today()],k:"unk",r:"Not checked against the repo yet."});
+  i.value=""; changed();
+});
+
+render();
+(async()=>{
+  try {
+    const res = await fetch(STATE_URL, {headers:{"Accept":"application/json"}});
+    if (res.ok) { const j = await res.json(); if (Array.isArray(j.cards)) { state = j.cards; render(); } }
+  } catch(e) {}
+})();
+</script>
+</body>
+</html>

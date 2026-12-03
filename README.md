@@ -177,6 +177,8 @@ the real `.env`, it's already covered by `.gitignore`).
 | `RADARR_API_KEY` | *(empty)* | same — Radarr → Settings → General → API Key |
 | `SEERR_URL` | `http://192.168.1.10:5055` | Media Requests widget (optional) |
 | `SEERR_API_KEY` | *(empty)* | same — Seerr → Settings → General → API Key (an admin key, so it can approve and decline) |
+| `ADMIN_PATH` | `admin` | the path of the private ideas board (`/<ADMIN_PATH>`). It isn't linked from any page; pick something less guessable. Letters, digits, `-` and `_` only |
+| `ADMIN_IDEAS_FILE` | `~/.config/dashboard-admin/ideas.json` | where the ideas board saves its state |
 | `PROWLARR_URL` | `http://192.168.1.10:9696` | Health banner (optional) |
 | `PROWLARR_API_KEY` | *(empty)* | same — Prowlarr → Settings → General → API Key |
 | `MEDIA_LIBRARY` | `/mnt/Media` | Media Integrity widget — folder to scan |
