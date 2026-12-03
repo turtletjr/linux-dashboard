@@ -371,6 +371,20 @@
             }
         }
 
+        function showMediaNote(msg) {
+            let el = document.getElementById('media-note');
+            if (!el) {
+                el = document.createElement('div');
+                el.id = 'media-note';
+                el.className = 'fixed bottom-4 right-4 z-50 max-w-sm bg-slate-900 border border-slate-700 text-slate-200 text-xs font-sans px-3 py-2 rounded shadow-lg';
+                document.body.appendChild(el);
+            }
+            el.textContent = msg;
+            el.style.display = 'block';
+            clearTimeout(el._t);
+            el._t = setTimeout(() => { el.style.display = 'none'; }, 5000);
+        }
+
         async function dispatchSubtitleToggle(sessionId, btnEl) {
             const originalClass = btnEl.className;
             try {
@@ -385,11 +399,16 @@
                 btnEl.className = data.status === 'success'
                     ? "bg-emerald-600 border border-emerald-500 text-white px-2.5 py-1 rounded transition-all cursor-pointer flex items-center justify-center min-w-[32px] min-h-[24px]"
                     : "bg-rose-600 border border-rose-500 text-white px-2.5 py-1 rounded transition-all cursor-pointer flex items-center justify-center min-w-[32px] min-h-[24px]";
+                btnEl.title = data.message || data.detail || "Toggle English subtitles";
                 if (data.status !== 'success') {
-                    console.warn("Subtitle toggle:", data.message);
+                    console.warn("Subtitle toggle:", data.message || data.detail);
+                    showMediaNote(data.message || data.detail || "Subtitle toggle failed.");
+                } else {
+                    showMediaNote(data.message);
                 }
             } catch (e) {
                 console.error("Error dispatching subtitle toggle:", e);
+                showMediaNote("Subtitle toggle failed: " + e.message);
             } finally {
                 setTimeout(() => { btnEl.className = originalClass; }, 1200);
             }

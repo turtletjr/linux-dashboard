@@ -1647,16 +1647,19 @@ async def toggle_active_subtitles(payload: SubtitleToggleRequest):
 
             # 5. Send the remote control command via a JSON payload
             command_url = f"{JELLYFIN_URL}/Sessions/{session_id}/Command"
-            payload = {
+            # Jellyfin's GeneralCommand.Arguments is a string->string map, so the
+            # index must be sent as a string; a bare integer is rejected with a 400.
+            command = {
                 "Name": "SetSubtitleStreamIndex",
                 "Arguments": {
-                    "Index": new_index
+                    "Index": str(new_index)
                 }
             }
             
-            res = await client.post(command_url, json=payload, headers=headers)
+            res = await client.post(command_url, json=command, headers=headers)
             if res.status_code not in [200, 204]:
-                return {"status": "error", "message": "Failed to apply subtitle command on Jellyfin."}
+                detail = res.text[:200].strip()
+                return {"status": "error", "message": f"Jellyfin rejected the subtitle command (HTTP {res.status_code}){': ' + detail if detail else ''}"}
             
             state_msg = "Enabled" if new_index != -1 else "Disabled"
             return {"status": "success", "message": f"English subtitles {state_msg}."}
