@@ -388,34 +388,6 @@
             el._t = setTimeout(() => { el.style.display = 'none'; }, 5000);
         }
 
-        async function dispatchSubtitleToggle(sessionId, btnEl) {
-            const originalClass = btnEl.className;
-            try {
-                const res = await fetch('/api/jellyfin/subtitles/toggle', {
-                    method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
-                    body: JSON.stringify({ session_id: sessionId })
-                });
-                const data = await res.json();
-                // Brief flash to confirm the action landed (or didn't), since
-                // this button has no persistent status text next to it anymore
-                btnEl.className = data.status === 'success'
-                    ? "bg-emerald-600 border border-emerald-500 text-white px-2.5 py-1 rounded transition-all cursor-pointer flex items-center justify-center min-w-[32px] min-h-[24px]"
-                    : "bg-rose-600 border border-rose-500 text-white px-2.5 py-1 rounded transition-all cursor-pointer flex items-center justify-center min-w-[32px] min-h-[24px]";
-                btnEl.title = data.message || data.detail || "Toggle English subtitles";
-                if (data.status !== 'success') {
-                    console.warn("Subtitle toggle:", data.message || data.detail);
-                    showMediaNote(data.message || data.detail || "Subtitle toggle failed.");
-                } else {
-                    showMediaNote(data.message);
-                }
-            } catch (e) {
-                console.error("Error dispatching subtitle toggle:", e);
-                showMediaNote("Subtitle toggle failed: " + e.message);
-            } finally {
-                setTimeout(() => { btnEl.className = originalClass; }, 1200);
-            }
-        }
 
         // Active Streams (Jellyfin) and BitTorrent Engine (qBittorrent) are fed by the same cached
         // metrics endpoint the main dashboard polls.
@@ -462,9 +434,6 @@
                                     <div class="text-slate-400 flex justify-between items-center text-[10px] mt-1">
                                         <span>User: <strong class="text-slate-300 font-sans">${session.user}</strong></span>
                                         <div class="flex gap-1.5 items-center">
-                                            <button onclick="dispatchSubtitleToggle('${session.session_id}', this)" class="bg-blue-600/20 hover:bg-blue-600 border border-blue-500/30 text-blue-300 hover:text-white px-2.5 py-1 rounded transition-all cursor-pointer flex items-center justify-center min-w-[32px] min-h-[24px]" title="Toggle English subtitles">
-                                                <i data-lucide="captions" class="w-3.5 h-3.5"></i>
-                                            </button>
                                             <button onclick="dispatchJellyfinCommand('${session.session_id}', 'PlayPause')" class="bg-purple-600/20 hover:bg-purple-600 border border-purple-500/30 text-purple-300 hover:text-white px-2.5 py-1 rounded transition-all cursor-pointer flex items-center justify-center min-w-[32px] min-h-[24px]">
                                                 <i data-lucide="${session.is_paused ? 'play' : 'pause'}" class="w-3.5 h-3.5"></i>
                                             </button>
