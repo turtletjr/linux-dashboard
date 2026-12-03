@@ -1753,6 +1753,18 @@ async def jellyfin_poster(item_id: str):
     return Response(content=res.content, media_type=ctype,
                     headers={"Cache-Control": "private, max-age=3600"})
 
+_ENGLISH_LANG_RE = re.compile(r"(en|eng|english)([-_ ].*)?")
+
+def _is_english_subtitle(stream: Dict[str, Any]) -> bool:
+    """True for a subtitle stream tagged English: 'eng', 'en', 'en-US', or the whole word
+    'English' (some files are tagged that way, in Language or in the display fields)."""
+    lang = str(stream.get("Language") or "").strip().lower()
+    if lang:
+        return bool(_ENGLISH_LANG_RE.fullmatch(lang))
+    # Untagged: fall back to what Jellyfin shows for the track.
+    shown = f'{stream.get("DisplayLanguage") or ""} {stream.get("DisplayTitle") or ""}'.lower()
+    return "english" in shown
+
 @app.post("/api/jellyfin/subtitles/toggle")
 async def toggle_active_subtitles(payload: SubtitleToggleRequest):
     headers = _jf_headers()
@@ -1780,7 +1792,7 @@ async def toggle_active_subtitles(payload: SubtitleToggleRequest):
             # 3. Scan media streams for an English subtitle track ('eng' or 'en')
             eng_sub_index = None
             for stream in streams:
-                if stream.get("Type") == "Subtitle" and stream.get("Language") in ["eng", "en"]:
+                if stream.get("Type") == "Subtitle" and _is_english_subtitle(stream):
                     eng_sub_index = stream.get("Index")
                     break
                     
