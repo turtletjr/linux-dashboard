@@ -2630,6 +2630,7 @@ TV_KEYS = frozenset({
     "VOLUME_UP", "VOLUME_DOWN", "MUTE",
     "MEDIA_PLAY_PAUSE", "MEDIA_PLAY", "MEDIA_PAUSE", "MEDIA_STOP",
     "MEDIA_REWIND", "MEDIA_FAST_FORWARD", "MEDIA_PREVIOUS", "MEDIA_NEXT",
+    "CAPTIONS",
 })
 # id -> {label, package, link?}. Edit to match what is on your TV. The package of whatever
 # is in the foreground is shown in the widget, which is the easiest way to find the right one.
