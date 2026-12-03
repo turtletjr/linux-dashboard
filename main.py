@@ -2748,11 +2748,36 @@ async def _adb_connect(ip: str) -> str:
         raise RuntimeError(f"ADB could not connect: {out.strip()[:120] or 'no response'}")
     return serial
 
+def _adb_unauthorized(out: str) -> bool:
+    """True when adb's output says the TV doesn't trust this machine's key. `adb connect` can
+    still report "connected" in that state; only the command that follows fails."""
+    low = out.lower()
+    return "unauthorized" in low or "adb_vendor_keys" in low or "confirmation dialog" in low
+
+_ADB_UNAUTHORIZED_MSG = (
+    "The TV isn't authorizing ADB - accept the 'Allow USB debugging?' prompt on the TV and tick "
+    "'Always allow'. If no prompt appears, in the TV's Developer options choose 'Revoke USB debugging "
+    "authorizations' and try again; switching on 'Disable adb authorization timeout' stops it expiring."
+)
+
 async def _adb_shell(ip: str, *shell_args: str) -> str:
-    """Runs one command on a TV through adb, serialized, connecting first if needed."""
+    """Runs one command on a TV through adb, serialized, connecting first if needed.
+
+    If the TV answers "unauthorized" (its saved approval expired or was revoked), the adb server is
+    restarted and the command retried once, which makes the TV show its approval prompt again."""
     async with _adb_lock:
         serial = await _adb_connect(ip)
-        return await _run_adb("-s", serial, "shell", *shell_args)
+        out = await _run_adb("-s", serial, "shell", *shell_args)
+        if _adb_unauthorized(out):
+            with contextlib.suppress(RuntimeError):
+                await _run_adb("disconnect", serial)
+                await _run_adb("kill-server")
+            serial = await _adb_connect(ip)
+            await asyncio.sleep(2)    # give the TV a moment to show its prompt / accept the saved key
+            out = await _run_adb("-s", serial, "shell", *shell_args)
+            if _adb_unauthorized(out):
+                raise RuntimeError(_ADB_UNAUTHORIZED_MSG)
+        return out
 
 async def _adb_launch(ip: str, package: str) -> None:
     """Opens an installed app by package name. Raises RuntimeError with a readable reason."""
@@ -3011,8 +3036,15 @@ async def _jf_server_id() -> str:
 async def _tv_jellyfin_user_id(dev: TvDevice) -> str:
     """The Jellyfin user the TV app is signed in as: the TV's own saved setting, else
     TV_JELLYFIN_USER_ID, else its Jellyfin session, else the only user on the server."""
-    if dev.jellyfin_user_id or TV_JELLYFIN_USER_ID:
-        return dev.jellyfin_user_id or TV_JELLYFIN_USER_ID
+    configured = dev.jellyfin_user_id or TV_JELLYFIN_USER_ID
+    if configured:
+        if _JF_GUID_RE.fullmatch(configured):
+            return configured
+        # Accept a user name (e.g. TV_JELLYFIN_USER_ID=Tim) and look up its id.
+        for user in await _jf_get("/Users", timeout=4.0):
+            if str(user.get("Name", "")).lower() == configured.lower() and user.get("Id"):
+                return str(user["Id"])
+        raise HTTPException(status_code=502, detail=f"No Jellyfin user named '{configured}' - check TV_JELLYFIN_USER_ID")
     session = _pick_tv_session(await _jf_get("/Sessions", timeout=3.0), dev.ip)
     if session and session.get("UserId"):
         return str(session["UserId"])
