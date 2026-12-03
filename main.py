@@ -394,6 +394,88 @@ async def serve_dashboard_frontend():
 async def serve_media_frontend():
     return _render_page("media.html")
 
+# --- Admin ideas board (unlinked page, same login as the rest of the dashboard) ---
+# A private kanban of dashboard ideas. It is not linked from any page; it lives at
+# /<ADMIN_PATH> (default "admin"; set ADMIN_PATH in .env to something less guessable) and
+# sits behind the global login like every other route. Its state is one JSON file.
+ADMIN_PATH = re.sub(r"[^A-Za-z0-9_-]", "", os.environ.get("ADMIN_PATH", "")) or "admin"
+ADMIN_IDEAS_FILE = os.path.expanduser(
+    os.environ.get("ADMIN_IDEAS_FILE") or "~/.config/dashboard-admin/ideas.json")
+_IDEA_COLUMNS = {"idea", "branch", "test", "open", "park", "done"}
+_IDEA_KINDS = {"ok", "warn", "no", "unk"}
+_ideas_lock = asyncio.Lock()
+
+class IdeasBody(BaseModel):
+    cards: List[Dict[str, Any]]
+
+def _clean_ideas(cards: List[Dict[str, Any]]) -> List[Dict[str, Any]]:
+    """Keep only known fields, with sane types and lengths, so a bad request can't bloat the file."""
+    if len(cards) > 300:
+        raise HTTPException(status_code=422, detail="Too many cards (max 300).")
+    def text(v, n):
+        return v[:n] if isinstance(v, str) else ""
+    out, seen = [], set()
+    for c in cards:
+        cid = c.get("id")
+        if not isinstance(cid, int) or isinstance(cid, bool) or cid in seen:
+            raise HTTPException(status_code=422, detail="Every card needs a unique integer id.")
+        if c.get("col") not in _IDEA_COLUMNS:
+            raise HTTPException(status_code=422, detail=f"Card {cid} has an unknown column.")
+        seen.add(cid)
+        card = {
+            "id": cid, "col": c["col"], "t": text(c.get("t"), 200), "d": text(c.get("d"), 1000),
+            "m": [text(x, 60) for x in (c.get("m") if isinstance(c.get("m"), list) else [])[:8]],
+            "k": c.get("k") if c.get("k") in _IDEA_KINDS else "unk",
+            "r": text(c.get("r"), 500),
+        }
+        if c["col"] == "done" and isinstance(c.get("done"), str):
+            card["done"] = c["done"][:10]
+        out.append(card)
+    return out
+
+def _write_ideas(cards: List[Dict[str, Any]]) -> None:
+    directory = os.path.dirname(ADMIN_IDEAS_FILE)
+    os.makedirs(directory, mode=0o700, exist_ok=True)
+    fd, tmp = tempfile.mkstemp(prefix=".ideas-", dir=directory)
+    try:
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            json.dump({"cards": cards}, f, ensure_ascii=False, indent=1)
+        os.replace(tmp, ADMIN_IDEAS_FILE)   # atomic: a crash can't leave half a file
+    except BaseException:
+        with contextlib.suppress(OSError):
+            os.unlink(tmp)
+        raise
+
+async def serve_admin_ideas():
+    page = _render_page("admin.html")
+    page.headers["Cache-Control"] = "no-store"
+    page.headers["X-Robots-Tag"] = "noindex, nofollow"
+    return page
+
+async def get_admin_ideas():
+    # {"cards": null} means nothing has been saved yet, so the page shows its built-in starter cards.
+    try:
+        with open(ADMIN_IDEAS_FILE, encoding="utf-8") as f:
+            cards = json.load(f).get("cards")
+        return {"cards": cards if isinstance(cards, list) else None}
+    except FileNotFoundError:
+        return {"cards": None}
+    except (OSError, ValueError) as e:
+        raise HTTPException(status_code=500, detail=f"Couldn't read the ideas file: {e}") from None
+
+async def put_admin_ideas(body: IdeasBody):
+    cleaned = _clean_ideas(body.cards)
+    async with _ideas_lock:
+        try:
+            await asyncio.to_thread(_write_ideas, cleaned)
+        except OSError as e:
+            raise HTTPException(status_code=500, detail=f"Couldn't save the ideas file: {e}") from None
+    return {"saved": len(cleaned)}
+
+app.add_api_route(f"/{ADMIN_PATH}", serve_admin_ideas, methods=["GET"], include_in_schema=False)
+app.add_api_route(f"/{ADMIN_PATH}/state", get_admin_ideas, methods=["GET"], include_in_schema=False)
+app.add_api_route(f"/{ADMIN_PATH}/state", put_admin_ideas, methods=["PUT"], include_in_schema=False)
+
 # --- LIVE SYSTEM UTILITIES ---
 
 def get_system_uptime() -> str:
