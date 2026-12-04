@@ -4,6 +4,17 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>{{DASHBOARD_NAME}} – Ideas Board</title>
+    <script>
+      // If the session cookie expires while the page is open, the next API call returns 401 - go sign in again.
+      (function () {
+        const realFetch = window.fetch;
+        window.fetch = async function () {
+          const res = await realFetch.apply(this, arguments);
+          if (res.status === 401) location.href = '/login?next=' + encodeURIComponent(location.pathname + location.search);
+          return res;
+        };
+      })();
+    </script>
 <meta name="robots" content="noindex,nofollow">
 <style>
   :root { --bg:#0f1419; --col:#171e26; --card:#1f2832; --line:#2a3542; --txt:#e6edf3; --mut:#8b98a5; }

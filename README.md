@@ -8,9 +8,9 @@ common homelab services.
 ![status](https://img.shields.io/badge/status-homelab--use--only-orange)
 
 > **⚠️ Before you deploy this: read [Security](#security) first.**
-> The dashboard is protected by a single shared login (HTTP Basic Auth) —
-> it is **not** a multi-user permissions system, and Basic Auth sends
-> credentials unencrypted unless you're on HTTPS or a private network.
+> The dashboard is protected by a single shared login (a sign-in page with a session cookie) —
+> it is **not** a multi-user permissions system, and the password and cookie
+> travel unencrypted unless you're on HTTPS or a private network.
 > This is written for a box that's only reachable over your LAN or a VPN
 > like Tailscale — **do not expose it directly to the internet.**
 
@@ -269,28 +269,42 @@ sudo journalctl -u dashboard -n 200 | grep -i "Config Warning"   # should be emp
 
 ## Security
 
-**The dashboard requires a login (HTTP Basic Auth) before anything loads.**
+**The dashboard requires a login before anything loads.**
 Set `DASHBOARD_USERNAME` and `DASHBOARD_PASSWORD` in `.env` — the app
 refuses every request (fails closed) until both are set, so there's no way
-to accidentally run it unauthenticated. Your browser will show its native
-login prompt on first visit and remember the credentials for the rest of
-the browser session.
+to accidentally run it unauthenticated. Visiting any page without being
+signed in redirects to `/login`; a **Log out** button sits in each page header.
+
+How the session works:
+
+- On a correct login the server sets an `HttpOnly`, `SameSite=Lax` cookie
+  (`dashboard_session`), marked `Secure` automatically when you're on HTTPS
+  (or behind a proxy sending `X-Forwarded-Proto: https`). The login page has
+  a **Keep me signed in** box: ticked, the cookie lasts `SESSION_DAYS` (default
+  30); unticked, it ends when the browser closes (12 hours at most).
+- The cookie is a signed, expiring token — no session database. The signing
+  key is `SESSION_SECRET` from `.env`, or one generated and saved to
+  `~/.config/dashboard-session-secret` (mode 0600) so sessions survive restarts.
+  Changing the password, or the secret, signs everyone out. *Log out* clears
+  the cookie in that browser but can't revoke a copy of it elsewhere before it
+  expires — rotate the secret if you ever need that.
+- Five wrong passwords from one IP lock that IP out for a minute.
+- API calls without a valid session get a plain `401` (the page then sends you
+  to the login). For scripts, an `Authorization: Basic` header with the same
+  username/password still works, e.g. `curl -u tim:password http://host:8000/api/...`.
 
 A few things worth understanding about that setup:
 
-- **Basic Auth sends credentials on every request**, base64-encoded (not
-  encrypted) in the `Authorization` header. That's fine over HTTPS or a
-  private network (Tailscale, WireGuard, your LAN); it's **not** fine over
-  plain HTTP on an untrusted network. Don't put this behind a public IP
-  without TLS in front of it.
+- **The password and the cookie are sent in the clear over plain HTTP.**
+  That's fine over HTTPS or a private network (Tailscale, WireGuard, your
+  LAN); it's **not** fine over plain HTTP on an untrusted network. Don't put
+  this behind a public IP without TLS in front of it.
 - **There's intentionally no CORS policy** (see `main.py` — no
-  `CORSMiddleware`). Since the frontend and API are served from the same
-  origin, cross-origin access isn't needed, and a permissive CORS policy
-  combined with Basic Auth would let any other website in your browser
-  ride your cached dashboard credentials. If you ever build a separate
-  client that needs to call this API from another origin, add
-  `CORSMiddleware` back with an explicit, narrow `allow_origins` — never
-  `"*"`.
+  `CORSMiddleware`). The frontend and API are served from the same origin, so
+  cross-origin access isn't needed, and the `SameSite=Lax` cookie isn't sent on
+  cross-site POST/PUT/DELETE requests. If you ever build a separate client that
+  needs to call this API from another origin, add `CORSMiddleware` back with an
+  explicit, narrow `allow_origins` — never `"*"`.
 - This is single-user auth, not a permissions system — anyone with the
   credentials has full control (reboot, kill processes, package upgrades,
   everything). Don't share the login the way you might a Jellyfin account.

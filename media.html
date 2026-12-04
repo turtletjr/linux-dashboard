@@ -4,6 +4,17 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>{{DASHBOARD_NAME}} Media</title>
+    <script>
+      // If the session cookie expires while the page is open, the next API call returns 401 - go sign in again.
+      (function () {
+        const realFetch = window.fetch;
+        window.fetch = async function () {
+          const res = await realFetch.apply(this, arguments);
+          if (res.status === 401) location.href = '/login?next=' + encodeURIComponent(location.pathname + location.search);
+          return res;
+        };
+      })();
+    </script>
     <script src="https://cdn.jsdelivr.net/npm/@tailwindcss/browser@4.3.3/dist/index.global.js"></script>
     <script src="https://unpkg.com/lucide@1.47.0/dist/umd/lucide.min.js"></script>
 
@@ -86,6 +97,11 @@
                 <button id="collapse-all-btn" type="button" class="bg-slate-800 hover:bg-slate-700 px-3 py-1.5 rounded-lg border border-slate-700 text-slate-300 hover:text-white cursor-pointer flex items-center gap-2 transition-colors" title="Collapse or expand every widget">
                     <i data-lucide="chevrons-down-up" class="w-3.5 h-3.5"></i> <span id="collapse-all-label">Collapse all</span>
                 </button>
+                <form method="post" action="/logout" class="contents">
+                    <button type="submit" class="bg-slate-800 hover:bg-slate-700 px-3 py-1.5 rounded-lg border border-slate-700 text-slate-300 hover:text-white cursor-pointer flex items-center gap-2 transition-colors" title="Sign out of the dashboard">
+                        <i data-lucide="log-out" class="w-3.5 h-3.5"></i> Log out
+                    </button>
+                </form>
             </div>
         </header>
         <!-- Health banner: Sonarr / Radarr / Prowlarr / Seerr health checks; stays hidden while everything is fine -->
