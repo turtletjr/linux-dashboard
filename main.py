@@ -1,7 +1,10 @@
 import asyncio
+import base64
 import collections
 import contextlib
 import datetime
+import hashlib
+import hmac
 import html
 import json
 import os
@@ -12,15 +15,15 @@ import tempfile
 import time
 import traceback
 from typing import Dict, Any, List, Literal, Optional
-from fastapi import FastAPI, HTTPException, BackgroundTasks, Depends
-from fastapi.security import HTTPBasic, HTTPBasicCredentials
-from fastapi.responses import HTMLResponse, Response
+from fastapi import FastAPI, HTTPException, BackgroundTasks, Request
+from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel
 from dotenv import load_dotenv
 import httpx
 import subprocess
 import re
 import ipaddress
+from urllib.parse import parse_qs, quote
 
 load_dotenv()  # reads .env in the working directory, if present
 
@@ -30,10 +33,20 @@ load_dotenv()  # reads .env in the working directory, if present
 DASHBOARD_NAME = " ".join(os.environ.get("DASHBOARD_NAME", "").split())[:40] or "Server"
 
 # --- Auth ---
-# Every route in this app is gated behind HTTP Basic Auth (see the
-# FastAPI(dependencies=...) below). The browser handles the login prompt
-# and caches credentials per-origin for the session — no custom login page
-# or cookie/session management needed for a single-user homelab tool.
+# Login page + signed session cookie. Every route except /login is gated by the
+# middleware below: a request with a valid cookie goes through; a browser page
+# request without one is redirected to /login; an API/fetch request without one
+# gets a plain 401 (no WWW-Authenticate header, so the browser never pops its
+# native Basic Auth dialog). An `Authorization: Basic` header is still accepted
+# so curl/scripts keep working.
+#
+# The cookie is stateless: "v1.<expiry>.<nonce>.<HMAC>", signed with a key derived
+# from a persistent secret + the configured username and password. Consequences:
+#   - sessions survive a restart (the secret is stored in a 0600 file, or set
+#     SESSION_SECRET in .env to manage it yourself);
+#   - changing DASHBOARD_PASSWORD (or deleting the secret file) logs everybody out;
+#   - "Log out" clears the cookie in that browser but can't revoke a copy of it
+#     elsewhere before it expires — rotate the secret for that.
 DASHBOARD_USERNAME = os.environ.get("DASHBOARD_USERNAME", "")
 DASHBOARD_PASSWORD = os.environ.get("DASHBOARD_PASSWORD", "")
 
@@ -42,40 +55,199 @@ if not DASHBOARD_USERNAME or not DASHBOARD_PASSWORD:
           "set in .env. Every request to this app will be rejected until both are "
           "set — see .env.example. This app has no other access control.")
 
-security = HTTPBasic()
+SESSION_COOKIE = "dashboard_session"
+try:
+    SESSION_DAYS = min(max(float(os.environ.get("SESSION_DAYS", "30")), 0.01), 365)
+except ValueError:
+    SESSION_DAYS = 30.0
+SESSION_SHORT_HOURS = 12   # lifetime when "Keep me signed in" is unticked (cookie also ends with the browser session)
+LOGIN_MAX_FAILS = 5        # failed logins from one IP before it's locked out ...
+LOGIN_LOCKOUT_SECS = 60    # ... for this long
 
-def verify_credentials(credentials: HTTPBasicCredentials = Depends(security)) -> str:
-    """Global auth dependency, applied to every route via FastAPI(dependencies=...).
-    Fails closed: if DASHBOARD_USERNAME/PASSWORD aren't configured, every request
-    is rejected rather than silently running unauthenticated."""
+
+def _load_session_secret() -> bytes:
+    env = os.environ.get("SESSION_SECRET", "")
+    if len(env) >= 16:
+        return env.encode()
+    path = os.path.join(os.path.expanduser("~"), ".config", "dashboard-session-secret")
+    try:
+        with open(path, "r", encoding="utf-8") as f:
+            existing = f.read().strip()
+        if len(existing) >= 32:
+            return existing.encode()
+    except OSError:
+        pass
+    new = secrets.token_hex(32)
+    try:
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w", encoding="utf-8") as f:
+            f.write(new)
+    except OSError as e:
+        print(f"[auth] couldn't save a session secret to {path} ({e}); sessions will "
+              "reset on every restart. Set SESSION_SECRET in .env to avoid that.")
+    return new.encode()
+
+
+def _session_key() -> bytes:
+    # Bound to the username + password, so changing either one invalidates every session.
+    return hmac.new(_load_session_secret(),
+                    f"{DASHBOARD_USERNAME}\0{DASHBOARD_PASSWORD}".encode(),
+                    hashlib.sha256).digest()
+
+_SESSION_KEY = _session_key()
+
+
+def _make_session_token(lifetime_secs: float) -> str:
+    body = f"v1.{int(time.time() + lifetime_secs)}.{secrets.token_urlsafe(9)}"
+    sig = hmac.new(_SESSION_KEY, body.encode(), hashlib.sha256).hexdigest()
+    return f"{body}.{sig}"
+
+
+def _session_token_valid(token: str) -> bool:
+    try:
+        version, expiry, nonce, sig = token.split(".")
+        if version != "v1" or int(expiry) < time.time():
+            return False
+    except (ValueError, AttributeError):
+        return False
+    good = hmac.new(_SESSION_KEY, f"{version}.{expiry}.{nonce}".encode(), hashlib.sha256).hexdigest()
+    return hmac.compare_digest(sig, good)
+
+
+def _credentials_match(username: str, password: str) -> bool:
+    # compare_digest on bytes: constant-time, and safe with non-ASCII input.
+    return (secrets.compare_digest(username.encode(), DASHBOARD_USERNAME.encode())
+            & secrets.compare_digest(password.encode(), DASHBOARD_PASSWORD.encode()))
+
+
+def _basic_header_valid(header: str) -> bool:
+    if not header.lower().startswith("basic "):
+        return False
+    try:
+        user, _, pw = base64.b64decode(header[6:].strip()).decode("utf-8").partition(":")
+    except Exception:
+        return False
+    return _credentials_match(user, pw)
+
+
+def _safe_next(target: str) -> str:
+    # Only same-site paths: "/media" yes, "//evil.com", "/\evil.com" or "https://..." no.
+    if target.startswith("/") and not target.startswith("//") and "\\" not in target and "\n" not in target and "\r" not in target:
+        return target
+    return "/"
+
+
+_login_fails: Dict[str, List[float]] = {}
+
+def _login_locked(ip: str) -> int:
+    """Seconds left on this IP's lockout (0 = not locked)."""
+    now = time.time()
+    recent = [t for t in _login_fails.get(ip, []) if now - t < LOGIN_LOCKOUT_SECS]
+    _login_fails[ip] = recent
+    if len(recent) >= LOGIN_MAX_FAILS:
+        return int(LOGIN_LOCKOUT_SECS - (now - recent[0])) + 1
+    return 0
+
+
+def _cookie_secure(request: Request) -> bool:
+    override = os.environ.get("COOKIE_SECURE", "").strip().lower()
+    if override in ("1", "true", "yes"):
+        return True
+    if override in ("0", "false", "no"):
+        return False
+    return request.url.scheme == "https" or request.headers.get("x-forwarded-proto", "").lower() == "https"
+
+
+app = FastAPI(title=f"{DASHBOARD_NAME} Server Engine")
+
+
+@app.middleware("http")
+async def require_login(request: Request, call_next):
+    path = request.url.path
+    if path == "/login":
+        return await call_next(request)
     if not DASHBOARD_USERNAME or not DASHBOARD_PASSWORD:
-        raise HTTPException(
-            status_code=500,
-            detail="Dashboard authentication is not configured. Set DASHBOARD_USERNAME "
-                   "and DASHBOARD_PASSWORD in .env — see .env.example."
-        )
-    # secrets.compare_digest: constant-time comparison so response timing can't
-    # be used to guess characters of the username/password one at a time.
-    username_ok = secrets.compare_digest(credentials.username, DASHBOARD_USERNAME)
-    password_ok = secrets.compare_digest(credentials.password, DASHBOARD_PASSWORD)
-    if not (username_ok and password_ok):
-        raise HTTPException(
-            status_code=401,
-            detail="Invalid credentials",
-            headers={"WWW-Authenticate": "Basic"},
-        )
-    return credentials.username
+        # Fail closed: never run unauthenticated just because .env is incomplete.
+        return JSONResponse(status_code=500, content={
+            "detail": "Dashboard authentication is not configured. Set DASHBOARD_USERNAME "
+                      "and DASHBOARD_PASSWORD in .env — see .env.example."})
+    if _session_token_valid(request.cookies.get(SESSION_COOKIE, "")):
+        return await call_next(request)
+    if _basic_header_valid(request.headers.get("authorization", "")):
+        return await call_next(request)
+    wants_page = request.method == "GET" and "text/html" in request.headers.get("accept", "")
+    if wants_page:
+        target = path + (f"?{request.url.query}" if request.url.query else "")
+        return RedirectResponse(f"/login?next={quote(target, safe='')}", status_code=303)
+    return JSONResponse(status_code=401, content={"detail": "Not signed in"})
 
-app = FastAPI(title=f"{DASHBOARD_NAME} Server Engine", dependencies=[Depends(verify_credentials)])
+
+def _render_login(error: str = "", next_url: str = "/", status_code: int = 200, retry_after: int = 0) -> HTMLResponse:
+    for p in (os.path.join(os.path.dirname(__file__), "login.html"), "login.html"):
+        if os.path.exists(p):
+            with open(p, encoding="utf-8") as f:
+                page = f.read()
+            break
+    else:
+        raise HTTPException(status_code=404, detail="login.html file not found.")
+    page = (page.replace("{{DASHBOARD_NAME}}", html.escape(DASHBOARD_NAME))
+                .replace("{{ERROR}}", html.escape(error))
+                .replace("{{NEXT}}", html.escape(next_url, quote=True)))
+    headers = {"Cache-Control": "no-store"}
+    if retry_after:
+        headers["Retry-After"] = str(retry_after)
+    return HTMLResponse(page, status_code=status_code, headers=headers)
+
+
+@app.get("/login", include_in_schema=False)
+async def login_page(request: Request, next: str = "/"):
+    if _session_token_valid(request.cookies.get(SESSION_COOKIE, "")):
+        return RedirectResponse(_safe_next(next), status_code=303)
+    return _render_login(next_url=_safe_next(next))
+
+
+@app.post("/login", include_in_schema=False)
+async def login_submit(request: Request):
+    # The form is urlencoded; parsed by hand so this doesn't need python-multipart.
+    raw = await request.body()
+    if len(raw) > 8192:
+        return _render_login("Request too large.", "/", 413)
+    form = {k: v[0] for k, v in parse_qs(raw.decode("utf-8", "replace")).items()}
+    next_url = _safe_next(form.get("next", "/"))
+    ip = request.client.host if request.client else "?"
+    wait = _login_locked(ip)
+    if wait:
+        return _render_login(f"Too many failed attempts. Try again in {wait} seconds.", next_url, 429, wait)
+    if not DASHBOARD_USERNAME or not DASHBOARD_PASSWORD:
+        return _render_login("Login isn't configured: set DASHBOARD_USERNAME and DASHBOARD_PASSWORD in .env.", next_url, 500)
+    if not _credentials_match(form.get("username", ""), form.get("password", "")):
+        _login_fails.setdefault(ip, []).append(time.time())
+        await asyncio.sleep(0.5)   # slows down guessing even before the lockout kicks in
+        return _render_login("Wrong username or password.", next_url, 401)
+    _login_fails.pop(ip, None)
+    remember = form.get("remember") == "on"
+    lifetime = SESSION_DAYS * 86400 if remember else SESSION_SHORT_HOURS * 3600
+    resp = RedirectResponse(next_url, status_code=303)
+    resp.set_cookie(SESSION_COOKIE, _make_session_token(lifetime),
+                    max_age=int(lifetime) if remember else None,   # no max_age = ends when the browser closes
+                    httponly=True, samesite="lax", secure=_cookie_secure(request), path="/")
+    return resp
+
+
+@app.post("/logout", include_in_schema=False)
+async def logout():
+    # POST-only so another site can't log you out with an <img> tag; the SameSite cookie
+    # isn't sent on cross-site POSTs, so this also can't be triggered from elsewhere.
+    resp = RedirectResponse("/login", status_code=303)
+    resp.delete_cookie(SESSION_COOKIE, path="/")
+    return resp
 
 # No CORS middleware: the frontend is served by this same app (same origin),
-# so cross-origin access isn't needed. This matters more than usual here
-# because browsers cache Basic Auth credentials per-origin and attach them
-# automatically to matching requests from any page — a permissive CORS
-# policy (e.g. allow_origins=["*"]) would let any other site open in your
-# browser silently ride those cached credentials against this API. If you
-# ever need cross-origin access, add CORSMiddleware back with an explicit,
-# narrow allow_origins list — never "*" combined with credentials.
+# so cross-origin access isn't needed. If you ever need cross-origin access, add
+# CORSMiddleware back with an explicit, narrow allow_origins list — never "*"
+# combined with credentials. The session cookie is SameSite=Lax, so other sites
+# can't make authenticated POST/PUT/DELETE requests with it.
 
 # --- GLOBAL CACHES FOR BACKGROUND METRICS ---
 disk_smart_cache: Dict[str, Any] = {}
