@@ -262,13 +262,19 @@
                 </div>
             </div>
 
-            <!-- Media Requests (Seerr) Widget -->
+            <!-- Media Requests Widget: Seerr requests merged with titles added in Radarr / Sonarr -->
             <div class="widget-card">
                 <h2 class="text-sm font-semibold tracking-wide text-slate-400 uppercase mb-3 flex items-center gap-2">
                     <i data-lucide="inbox" class="w-4 h-4 text-sky-400"></i> Media Requests
                 </h2>
                 <div class="space-y-2">
                     <div id="sr-summary" class="text-[11px] font-mono text-slate-400">Loading...</div>
+                    <div id="sr-filters" class="flex flex-wrap gap-1">
+                        <button type="button" class="tv-btn px-2 py-0.5 text-[10px]" data-sr-filter="all">All</button>
+                        <button type="button" class="tv-btn px-2 py-0.5 text-[10px]" data-sr-filter="seerr">Seerr</button>
+                        <button type="button" class="tv-btn px-2 py-0.5 text-[10px]" data-sr-filter="radarr">Radarr</button>
+                        <button type="button" class="tv-btn px-2 py-0.5 text-[10px]" data-sr-filter="sonarr">Sonarr</button>
+                    </div>
                     <div id="sr-msg" class="hidden text-[11px] font-mono break-words"></div>
                     <div id="sr-list" class="space-y-2 max-h-[26rem] overflow-y-auto pr-1"></div>
                 </div>
@@ -1288,9 +1294,12 @@
             }
         }
 
-        // --- Media Requests: Seerr's pending requests (approve / decline) and the ones handled lately ---
+        // --- Media Requests: Seerr's pending requests (approve / decline), then one recent list merging
+        // Seerr's handled requests with titles added straight into Radarr / Sonarr ---
         const SR_TEXT = { pending: 'text-amber-400', approved: 'text-sky-400', available: 'text-emerald-400', declined: 'text-rose-400' };
-        let srMsgTimer = null, srBusy = false, srLoading = false;
+        const SR_SOURCE = { seerr: ['Seerr', 'text-violet-300 border-violet-500/40'], radarr: ['Radarr', 'text-amber-300 border-amber-500/40'], sonarr: ['Sonarr', 'text-sky-300 border-sky-500/40'] };
+        let srMsgTimer = null, srBusy = false, srLoading = false, srData = null;
+        let srFilter = (() => { try { return localStorage.getItem('srFilter') || 'all'; } catch (e) { return 'all'; } })();
 
         function srAgo(iso) {
             const t = Date.parse(iso);
@@ -1311,8 +1320,16 @@
             if (text) srMsgTimer = setTimeout(() => el.classList.add('hidden'), isError ? 9000 : 5000);
         }
 
+        function srBadges(sources) {
+            return (sources || []).map(src => {
+                const [label, cls] = SR_SOURCE[src] || [src, 'text-slate-400 border-slate-600'];
+                return `<span class="text-[9px] font-mono px-1 rounded border ${cls}">${escapeHtml(label)}</span>`;
+            }).join(' ');
+        }
+
         function srRowHtml(it, pending) {
-            const meta = [it.type === 'movie' ? 'Movie' : 'TV', it.seasons, it.is4k ? '4K' : '', it.year || '', `by ${it.requested_by}`, srAgo(it.created)]
+            const meta = [it.type === 'movie' ? 'Movie' : 'TV', it.seasons, it.is4k ? '4K' : '', it.year || '',
+                          it.requested_by ? `by ${it.requested_by}` : '', srAgo(it.created)]
                 .filter(Boolean).join(' · ');
             const side = pending
                 ? `<div class="flex flex-col gap-1 shrink-0">
@@ -1325,10 +1342,38 @@
                 <div class="min-w-0 flex-1">
                     <div class="text-sm text-slate-200 truncate" title="${escapeHtml(it.title)}">${escapeHtml(it.title)}</div>
                     <div class="text-[10px] font-mono text-slate-500 truncate" title="${escapeHtml(meta)}">${escapeHtml(meta)}</div>
+                    <div class="mt-0.5">${srBadges(it.sources)}</div>
                 </div>
                 ${side}
             </div>`;
         }
+
+        function renderSrList() {
+            const list = document.getElementById('sr-list');
+            if (!list || !srData) return;
+            document.querySelectorAll('[data-sr-filter]').forEach(b => {
+                const on = b.dataset.srFilter === srFilter;
+                b.classList.toggle('text-sky-300', on);
+                b.classList.toggle('border-sky-500', on);
+            });
+            const keep = r => srFilter === 'all' || (r.sources || []).includes(srFilter);
+            const pending = (srData.pending || []).filter(keep), recent = (srData.recent || []).filter(keep);
+            const scroll = list.scrollTop;
+            const showPending = srFilter === 'all' || srFilter === 'seerr';
+            list.innerHTML =
+                (showPending ? (pending.length ? pending.map(r => srRowHtml(r, true)).join('') : '<div class="text-xs text-slate-500 py-1">No requests waiting for approval</div>') : '') +
+                (recent.length ? `<div class="text-[10px] font-mono uppercase tracking-wide text-slate-500 pt-2">Recent</div>${recent.map(r => srRowHtml(r, false)).join('')}`
+                               : (showPending ? '' : '<div class="text-xs text-slate-500 py-1">Nothing recent from this source</div>'));
+            list.scrollTop = scroll;
+        }
+
+        document.addEventListener('click', (e) => {
+            const b = e.target.closest('[data-sr-filter]');
+            if (!b) return;
+            srFilter = b.dataset.srFilter;
+            try { localStorage.setItem('srFilter', srFilter); } catch (err) {}
+            renderSrList();
+        });
 
         async function loadSeerrRequests(force) {
             const list = document.getElementById('sr-list');
@@ -1336,7 +1381,7 @@
             if (!force && (document.hidden || list.closest('.widget-card').classList.contains('is-collapsed'))) return;
             srLoading = true;
             try {
-                const res = await fetch('/api/seerr/requests');
+                const res = await fetch('/api/requests');
                 const body = await res.json().catch(() => ({}));
                 if (!res.ok) {
                     showSrMessage(body.detail || `Dashboard error ${res.status} - see: journalctl -u dashboard`, true);
@@ -1346,13 +1391,10 @@
                 }
                 const c = body.counts || {};
                 document.getElementById('sr-summary').textContent =
-                    `${c.pending || 0} pending · ${c.processing || 0} processing · ${c.available || 0} available · ${c.total || 0} total`;
-                const pending = body.pending || [], recent = body.recent || [];
-                const scroll = list.scrollTop;
-                list.innerHTML =
-                    (pending.length ? pending.map(r => srRowHtml(r, true)).join('') : '<div class="text-xs text-slate-500 py-1">No requests waiting for approval</div>') +
-                    (recent.length ? `<div class="text-[10px] font-mono uppercase tracking-wide text-slate-500 pt-2">Recently handled</div>${recent.map(r => srRowHtml(r, false)).join('')}` : '');
-                list.scrollTop = scroll;
+                    `${c.pending || 0} pending · ${c.downloading || 0} downloading · ${c.wanted || 0} wanted · ${c.available || 0} available`;
+                if ((body.errors || []).length) showSrMessage(body.errors.join('; '), true);
+                srData = body;
+                renderSrList();
             } catch (e) {
                 showSrMessage('Could not reach the dashboard', true);
             } finally {

@@ -3834,6 +3834,8 @@ async def sonarr_add(payload: SonarrAddRequest):
     if res.status_code in (200, 201):
         title = res.json().get("title") or series.get("title")
         print(f"[Sonarr] added {title!r} (monitor={payload.monitor}, search_now={payload.search_now})")
+        _arr_library_cache["sonarr"]["data"] = None     # show it in Media Requests on the next poll
+        _requests_cache["data"] = None
         return {"status": "added", "title": title, "searching": payload.search_now}
     if res.status_code == 400:
         try:
@@ -3975,6 +3977,8 @@ async def radarr_add(payload: RadarrAddRequest):
     if res.status_code in (200, 201):
         title = res.json().get("title") or movie.get("title")
         print(f"[Radarr] added {title!r} (monitor={payload.monitor}, search_now={payload.search_now})")
+        _arr_library_cache["radarr"]["data"] = None     # show it in Media Requests on the next poll
+        _requests_cache["data"] = None
         return {"status": "added", "title": title, "searching": payload.search_now}
     if res.status_code == 400:
         try:
@@ -4176,7 +4180,7 @@ async def _build_queue() -> Dict[str, Any]:
             detail = _movie_label(media)
             poster = f"/api/radarr/poster?movie_id={media_id}" if media_id else ""
         items.append({
-            "key": f"{name}:{dl_id}", "app": name, "title": title, "detail": detail, "poster": poster,
+            "key": f"{name}:{dl_id}", "app": name, "media_id": media_id, "title": title, "detail": detail, "poster": poster,
             "release": rec.get("title") or "",
             "state": label, "kind": kind, "warning": warn, "message": g["messages"][0] if g["messages"] else "",
             "progress": round(min(max(progress, 0.0), 100.0), 1),
@@ -4326,6 +4330,7 @@ async def _seerr_row(req: Dict[str, Any]) -> Dict[str, Any]:
     who = req.get("requestedBy") or {}
     return {
         "id": req.get("id"),
+        "tmdb": tmdb_id, "tvdb": media.get("tvdbId") or 0,
         "type": "movie" if media_type == "movie" else "tv",
         "title": info["title"], "year": info["year"],
         "seasons": _seerr_seasons_label(req.get("seasons")) if media_type != "movie" else "",
@@ -4375,6 +4380,7 @@ async def seerr_request_action(request_id: int, payload: SeerrActionRequest):
     if res.status_code in (200, 201, 204):
         async with _seerr_lock:
             _seerr_cache["data"] = None       # show the change on the next poll rather than after the cache expires
+        _requests_cache["data"] = None
         print(f"[Seerr] {payload.action}d request {request_id}")
         return {"status": payload.action + "d", "id": request_id}
     if res.status_code == 404:
@@ -4395,6 +4401,162 @@ async def seerr_poster(type: Literal["movie", "tv"] = "movie", tmdb: int = 0):
     except httpx.HTTPError:
         raise HTTPException(status_code=502, detail="Poster unreachable") from None
     return _image_response(res)
+
+# --- Combined requests: Seerr requests plus titles added straight into Radarr / Sonarr ---
+# Something added in Radarr or Sonarr directly (their own UI, or the Add Media widget) never shows up in Seerr,
+# so the Media Requests widget merges all three. A title Seerr sent on to Radarr/Sonarr is one row: who asked
+# comes from Seerr, the live state (downloading / wanted / available) from Radarr or Sonarr.
+REQUESTS_RECENT_LIMIT = 25      # rows in the "recent" list, all sources together
+REQUESTS_TTL = 10.0
+ARR_LIBRARY_TTL = 60.0          # the full movie/series lists can be large; refetch at most once a minute
+_arr_library_cache: Dict[str, Dict[str, Any]] = {"radarr": {"at": 0.0, "data": None}, "sonarr": {"at": 0.0, "data": None}}
+
+async def _arr_library(app_name: str) -> List[Dict[str, Any]]:
+    c = _arr_library_cache[app_name]
+    if c["data"] is None or time.monotonic() - c["at"] >= ARR_LIBRARY_TTL:
+        if app_name == "radarr":
+            data = await _radarr_json("GET", "/api/v3/movie", timeout=20.0)
+        else:
+            data = await _sonarr_json("GET", "/api/v3/series", timeout=20.0)
+        c.update(data=data if isinstance(data, list) else [], at=time.monotonic())
+    return c["data"]
+
+def _downloading_ids() -> Dict[str, set]:
+    """Movie/series ids in the download queue, from the Download Queue widget's snapshot if it is recent."""
+    out: Dict[str, set] = {"radarr": set(), "sonarr": set()}
+    data = _queue_cache.get("data")
+    if data and time.monotonic() - _queue_cache["at"] < 120:
+        for it in data.get("items") or []:
+            if it.get("media_id") and it.get("kind") not in ("done",):
+                out.setdefault(it.get("app"), set()).add(it["media_id"])
+    return out
+
+def _radarr_row(m: Dict[str, Any], downloading: set) -> Dict[str, Any]:
+    if m.get("hasFile"):
+        state, kind = "Available", "available"
+    elif m.get("id") in downloading:
+        state, kind = "Downloading", "approved"
+    elif not m.get("monitored"):
+        state, kind = "Unmonitored", "declined"
+    elif not m.get("isAvailable"):
+        state, kind = "Not released", "pending"
+    else:
+        state, kind = "Wanted", "pending"
+    return {
+        "key": f"radarr:{m.get('id')}", "type": "movie", "tmdb": m.get("tmdbId") or 0, "tvdb": 0,
+        "title": m.get("title") or "Unknown movie", "year": str(m.get("year") or ""), "seasons": "",
+        "is4k": False, "requested_by": "", "created": m.get("added") or "",
+        "state": state, "kind": kind, "sources": ["radarr"],
+        "poster": f"/api/radarr/poster?movie_id={m['id']}" if m.get("id") else "",
+    }
+
+def _sonarr_row(s: Dict[str, Any], downloading: set) -> Dict[str, Any]:
+    st = s.get("statistics") or {}
+    have, want = st.get("episodeFileCount") or 0, st.get("episodeCount") or 0
+    if s.get("id") in downloading:
+        state, kind = "Downloading", "approved"
+    elif want and have >= want:
+        state, kind = "Available", "available"
+    elif have:
+        state, kind = f"{have}/{want} episodes", "available"
+    elif not s.get("monitored"):
+        state, kind = "Unmonitored", "declined"
+    elif not want:
+        state, kind = "Not aired", "pending"
+    else:
+        state, kind = "Wanted", "pending"
+    return {
+        "key": f"sonarr:{s.get('id')}", "type": "tv", "tmdb": s.get("tmdbId") or 0, "tvdb": s.get("tvdbId") or 0,
+        "title": s.get("title") or "Unknown show", "year": str(s.get("year") or ""), "seasons": "",
+        "is4k": False, "requested_by": "", "created": s.get("added") or "",
+        "state": state, "kind": kind, "sources": ["sonarr"],
+        "poster": f"/api/sonarr/poster?series_id={s['id']}" if s.get("id") else "",
+    }
+
+def _match_keys(row: Dict[str, Any]) -> List[Any]:
+    keys = []
+    if row.get("tmdb"):
+        keys.append((row["type"], "tmdb", int(row["tmdb"])))
+    if row.get("tvdb"):
+        keys.append((row["type"], "tvdb", int(row["tvdb"])))
+    return keys
+
+async def _build_combined_requests() -> Dict[str, Any]:
+    sources = [n for n, k in (("seerr", SEERR_API_KEY), ("radarr", RADARR_API_KEY), ("sonarr", SONARR_API_KEY)) if k]
+    if not sources:
+        raise HTTPException(status_code=503, detail="None of Seerr, Radarr or Sonarr is configured - set their API keys in .env")
+    async def fetch(name: str) -> Any:
+        if name == "seerr":
+            async with _seerr_lock:
+                if _seerr_cache["data"] is None or time.monotonic() - _seerr_cache["at"] >= SEERR_REQUESTS_TTL:
+                    _seerr_cache.update(data=await _build_seerr_requests(), at=time.monotonic())
+                return _seerr_cache["data"]
+        return await _arr_library(name)
+    results = await asyncio.gather(*(fetch(n) for n in sources), return_exceptions=True)
+    got: Dict[str, Any] = {}
+    errors: List[str] = []
+    for name, r in zip(sources, results):
+        if isinstance(r, HTTPException):
+            errors.append(str(r.detail))         # one app being down shouldn't hide the others
+        elif isinstance(r, BaseException):
+            raise r
+        else:
+            got[name] = r
+    if not got:
+        raise HTTPException(status_code=502, detail="; ".join(errors))
+
+    seerr = got.get("seerr") or {}
+    pending = [dict(r, key=f"seerr:{r['id']}", sources=["seerr"]) for r in seerr.get("pending") or []]
+    seerr_recent = [dict(r, key=f"seerr:{r['id']}", sources=["seerr"]) for r in seerr.get("recent") or []]
+
+    downloading = _downloading_ids()
+    arr_rows: List[Dict[str, Any]] = []
+    for name, make in (("radarr", _radarr_row), ("sonarr", _sonarr_row)):
+        lib = got.get(name) or []
+        newest = sorted(lib, key=lambda x: x.get("added") or "", reverse=True)[:REQUESTS_RECENT_LIMIT]
+        arr_rows += [make(x, downloading.get(name, set())) for x in newest]
+
+    # Fold each Radarr/Sonarr title into the Seerr request for it, if there is one.
+    by_key: Dict[Any, Dict[str, Any]] = {}
+    for r in pending + seerr_recent:
+        for k in _match_keys(r):
+            by_key.setdefault(k, r)
+    recent: List[Dict[str, Any]] = list(seerr_recent)
+    for a in arr_rows:
+        match = next((by_key[k] for k in _match_keys(a) if k in by_key), None)
+        if match is None:
+            recent.append(a)
+            continue
+        if a["sources"][0] not in match["sources"]:
+            match["sources"].append(a["sources"][0])
+        if any(match is p for p in pending):
+            continue                              # still waiting on approval in Seerr; keep the buttons
+        if match.get("kind") != "declined":       # Radarr/Sonarr know the live state better than Seerr does
+            match["state"], match["kind"] = a["state"], a["kind"]
+        if not match.get("poster"):
+            match["poster"] = a["poster"]
+    recent.sort(key=lambda r: r.get("created") or "", reverse=True)
+    recent = recent[:REQUESTS_RECENT_LIMIT]
+
+    counts = {"pending": len(pending)}
+    if seerr.get("counts"):
+        counts["pending"] = seerr["counts"].get("pending", len(pending))
+    for kind_name, label in (("downloading", "Downloading"), ("wanted", "Wanted")):
+        counts[kind_name] = sum(1 for r in recent if r.get("state") == label)
+    counts["available"] = sum(1 for r in recent if r.get("kind") == "available")
+    return {"pending": pending, "recent": recent, "counts": counts, "errors": errors, "sources": list(got)}
+
+_requests_cache: Dict[str, Any] = {"at": 0.0, "data": None}
+_requests_lock = asyncio.Lock()
+
+@app.get("/api/requests")
+async def combined_requests():
+    """Seerr's pending requests (approve/decline) plus one recent list that merges Seerr's handled requests
+    with the titles most recently added in Radarr and Sonarr, newest first. Each row lists its sources."""
+    async with _requests_lock:
+        if _requests_cache["data"] is None or time.monotonic() - _requests_cache["at"] >= REQUESTS_TTL:
+            _requests_cache.update(data=await _build_combined_requests(), at=time.monotonic())
+        return _requests_cache["data"]
 
 # --- Health banner: Sonarr, Radarr, Prowlarr and Seerr checks, and the tunnel/torrent combination ---
 PROWLARR_URL = os.environ.get("PROWLARR_URL", "http://192.168.1.10:9696").rstrip("/")
