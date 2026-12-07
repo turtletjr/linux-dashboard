@@ -11,6 +11,11 @@
         window.fetch = async function () {
           const res = await realFetch.apply(this, arguments);
           if (res.status === 401) location.href = '/login?next=' + encodeURIComponent(location.pathname + location.search);
+          // A read-only (non-admin) account tried to change something.
+          if (res.status === 403 && typeof showToast === 'function') {
+            const method = ((arguments[1] && arguments[1].method) || 'GET').toUpperCase();
+            if (method !== 'GET' && method !== 'HEAD') showToast('Read-only account: only admins can do that.', 'error');
+          }
           return res;
         };
       })();
@@ -99,7 +104,7 @@
                 </button>
                 <form method="post" action="/logout" class="contents">
                     <button type="submit" class="bg-slate-800 hover:bg-slate-700 px-3 py-1.5 rounded-lg border border-slate-700 text-slate-300 hover:text-white cursor-pointer flex items-center gap-2 transition-colors" title="Sign out of the dashboard">
-                        <i data-lucide="log-out" class="w-3.5 h-3.5"></i> Log out
+                        <i data-lucide="log-out" class="w-3.5 h-3.5"></i> <span id="logout-label">Log out</span>
                     </button>
                 </form>
             </div>
@@ -1609,6 +1614,14 @@
         loadHealthBanner();
         setInterval(loadHealthBanner, 30000);
         lucide.createIcons();
+    </script>
+    <script>
+      // Show who is signed in next to "Log out" (and whether the account is read-only).
+      fetch('/api/me').then(r => r.ok ? r.json() : null).then(me => {
+        if (!me) return;
+        const label = document.getElementById('logout-label');
+        if (label) label.textContent = 'Log out (' + me.username + (me.role === 'admin' ? '' : ', read-only') + ')';
+      }).catch(() => {});
     </script>
 </body>
 </html>
