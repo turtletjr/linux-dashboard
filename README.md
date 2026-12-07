@@ -8,8 +8,9 @@ common homelab services.
 ![status](https://img.shields.io/badge/status-homelab--use--only-orange)
 
 > **⚠️ Before you deploy this: read [Security](#security) first.**
-> The dashboard is protected by a single shared login (a sign-in page with a session cookie) —
-> it is **not** a multi-user permissions system, and the password and cookie
+> The dashboard is protected by a sign-in page with a session cookie (a local admin login, plus
+> optional Jellyfin accounts with two roles: admin and read-only) —
+> it is **not** a fine-grained permissions system, and the password and cookie
 > travel unencrypted unless you're on HTTPS or a private network.
 > This is written for a box that's only reachable over your LAN or a VPN
 > like Tailscale — **do not expose it directly to the internet.**
@@ -163,7 +164,9 @@ the real `.env`, it's already covered by `.gitignore`).
 |---|---|---|
 | `DASHBOARD_NAME` | `Server` | Optional — the name in the page title and heading (`GreenPlanet` shows as "GreenPlanet Dashboard"), and the name the TV Remote shows on the TV when pairing |
 | `DASHBOARD_USERNAME` | *(empty)* | Logging into the dashboard at all — see [Security](#security) |
-| `DASHBOARD_PASSWORD` | *(empty)* | same |
+| `DASHBOARD_PASSWORD` | *(empty)* | same. This local account is always an admin and keeps working when Jellyfin is down |
+| `JELLYFIN_LOGIN` | *(off)* | Optional — `true` lets people sign in with their Jellyfin username and password, see [Security](#security) |
+| `DASHBOARD_ALLOWED_USERS` | *(empty)* | Optional — comma-separated Jellyfin usernames allowed in as read-only users (`*` = every Jellyfin user). Jellyfin admins don't need listing |
 | `JELLYFIN_URL` | `http://192.168.1.10:8096` | Active Streams widget, subtitle toggle |
 | `JELLYFIN_API_KEY` | *(empty)* | same — generate one in Jellyfin under Dashboard → API Keys |
 | `PIHOLE_URL` | `http://192.168.1.10/api` | Network Protection + Pi-hole Updates widgets |
@@ -270,10 +273,39 @@ sudo journalctl -u dashboard -n 200 | grep -i "Config Warning"   # should be emp
 ## Security
 
 **The dashboard requires a login before anything loads.**
-Set `DASHBOARD_USERNAME` and `DASHBOARD_PASSWORD` in `.env` — the app
-refuses every request (fails closed) until both are set, so there's no way
-to accidentally run it unauthenticated. Visiting any page without being
+Set `DASHBOARD_USERNAME` and `DASHBOARD_PASSWORD` in `.env` (and/or turn on
+`JELLYFIN_LOGIN`) — the app refuses every request (fails closed) until one
+of those is set, so there's no way to accidentally run it unauthenticated. Visiting any page without being
 signed in redirects to `/login`; a **Log out** button sits in each page header.
+
+### Signing in with Jellyfin (optional)
+
+Set `JELLYFIN_LOGIN=true` and the login page also accepts Jellyfin accounts. The
+username and password are checked by Jellyfin itself (`POST /Users/AuthenticateByName`
+on `JELLYFIN_URL`); the dashboard never stores them, and drops the access token Jellyfin
+issues, since it only needs the yes/no. Then:
+
+- A Jellyfin **administrator** becomes a dashboard **admin** (full control).
+- Any other Jellyfin user becomes a **read-only user**, but only if they're listed in
+  `DASHBOARD_ALLOWED_USERS` (or it is `*`). Everyone else — and every disabled Jellyfin
+  account — is refused. Leave the list empty and only Jellyfin admins can sign in.
+- A read-only user can see everything the dashboard shows but can't change anything: every
+  request other than a plain read (GET) is refused with `403`, and the private
+  `/<ADMIN_PATH>` ideas board is off limits. This is enforced in one place for all routes,
+  so any endpoint added later is admin-only by default. Note that read-only users do see
+  the data on screen, including Pi-hole's top domains, so list only people you're happy
+  to share that with.
+- Sessions are re-checked against Jellyfin every five minutes (`JF_RECHECK_SECS`), so
+  disabling, demoting or un-listing someone takes effect without waiting for their cookie
+  to expire, and promoting them applies without signing in again. If Jellyfin can't be
+  reached, the last known role is kept.
+- The **local admin** (`DASHBOARD_USERNAME`/`PASSWORD`) is the break-glass login: it is
+  checked first, never depends on Jellyfin, and is what the `Authorization: Basic` header
+  for scripts uses. Keep it set — without it nobody can sign in while Jellyfin is down,
+  which is exactly when you'd want the dashboard to restart it.
+- Jellyfin's password travels from the dashboard to `JELLYFIN_URL`, so keep that URL on
+  this machine or a trusted network.
+- Failed logins count against both the IP (5 per minute) and the username (10 per minute).
 
 How the session works:
 
@@ -288,10 +320,13 @@ How the session works:
   Changing the password, or the secret, signs everyone out. *Log out* clears
   the cookie in that browser but can't revoke a copy of it elsewhere before it
   expires — rotate the secret if you ever need that.
-- Five wrong passwords from one IP lock that IP out for a minute.
+- Five wrong passwords from one IP lock that IP out for a minute (and ten against one
+  username, from anywhere, lock that username out for a minute).
 - API calls without a valid session get a plain `401` (the page then sends you
   to the login). For scripts, an `Authorization: Basic` header with the same
   username/password still works, e.g. `curl -u tim:password http://host:8000/api/...`.
+  Browsers' own Basic headers are ignored (a browser that remembered the old pop-up login
+  would otherwise stay signed in after *Log out*), so use `curl`/scripts for this.
 
 A few things worth understanding about that setup:
 
@@ -305,9 +340,10 @@ A few things worth understanding about that setup:
   cross-site POST/PUT/DELETE requests. If you ever build a separate client that
   needs to call this API from another origin, add `CORSMiddleware` back with an
   explicit, narrow `allow_origins` — never `"*"`.
-- This is single-user auth, not a permissions system — anyone with the
-  credentials has full control (reboot, kill processes, package upgrades,
-  everything). Don't share the login the way you might a Jellyfin account.
+- There are only two roles. An admin (the local login, or a Jellyfin administrator) has
+  full control — reboot, kill processes, package upgrades, everything — so don't hand
+  that out the way you might a Jellyfin account. Read-only users can't change anything,
+  but there are no per-widget permissions beyond that.
 
 Beyond the login itself:
 
@@ -333,9 +369,14 @@ alongside the login, not a replacement for it.
 ## Troubleshooting
 
 **Every request returns a 500 with "Dashboard authentication is not configured"**
-`DASHBOARD_USERNAME` and/or `DASHBOARD_PASSWORD` are blank or missing from
+Neither `DASHBOARD_USERNAME` + `DASHBOARD_PASSWORD` nor `JELLYFIN_LOGIN=true` is set in
 `.env`. This is intentional — the app fails closed rather than running
-unauthenticated. Set both and restart.
+unauthenticated. Set the local login and restart.
+
+**"Couldn't reach Jellyfin" or "That Jellyfin account isn't allowed" on the login page**
+The first means the dashboard couldn't talk to `JELLYFIN_URL` — sign in with the local
+admin account and check Jellyfin. The second means the account is disabled in Jellyfin, or
+isn't a Jellyfin administrator and isn't in `DASHBOARD_ALLOWED_USERS`.
 
 **Browser keeps re-prompting for login / 401 after entering credentials**
 Double-check for trailing whitespace or mismatched values between what

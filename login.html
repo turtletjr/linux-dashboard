@@ -27,11 +27,14 @@
         .error { background: rgba(244, 63, 94, 0.12); border: 1px solid rgba(244, 63, 94, 0.4); color: rgb(253, 164, 175);
                  border-radius: 0.5rem; padding: 0.55rem 0.75rem; font-size: 0.8rem; margin-bottom: 1rem; }
         .error:empty { display: none; }
+        .hint { font-size: 0.8rem; color: rgb(148, 163, 184); margin: -0.75rem 0 1.25rem; }
+        .hint:empty { display: none; }
     </style>
 </head>
 <body>
     <form class="card" method="post" action="/login">
         <h1>{{DASHBOARD_NAME}} Dashboard</h1>
+        <div class="hint">{{HINT}}</div>
         <div class="error" role="alert">{{ERROR}}</div>
         <input type="hidden" name="next" value="{{NEXT}}">
         <label for="username">Username</label>

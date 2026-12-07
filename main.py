@@ -34,26 +34,56 @@ DASHBOARD_NAME = " ".join(os.environ.get("DASHBOARD_NAME", "").split())[:40] or 
 
 # --- Auth ---
 # Login page + signed session cookie. Every route except /login is gated by the
-# middleware below: a request with a valid cookie goes through; a browser page
+# middleware below: a request with a valid session goes through; a browser page
 # request without one is redirected to /login; an API/fetch request without one
 # gets a plain 401 (no WWW-Authenticate header, so the browser never pops its
 # native Basic Auth dialog). An `Authorization: Basic` header is still accepted
-# so curl/scripts keep working.
+# (local admin only, and not from browsers, see _is_browser) so curl/scripts keep working.
 #
-# The cookie is stateless: "v1.<expiry>.<nonce>.<HMAC>", signed with a key derived
-# from a persistent secret + the configured username and password. Consequences:
+# Two ways to sign in:
+#   1. The local admin account: DASHBOARD_USERNAME / DASHBOARD_PASSWORD in .env. Always an
+#      admin, and it never depends on Jellyfin, so it still works when Jellyfin is down
+#      (which is when you most need the dashboard to restart it).
+#   2. Jellyfin accounts (opt in with JELLYFIN_LOGIN=true): the username and password are
+#      checked by Jellyfin itself (POST /Users/AuthenticateByName). A Jellyfin administrator
+#      becomes a dashboard "admin"; any other Jellyfin user becomes a read-only "user", but
+#      only if listed in DASHBOARD_ALLOWED_USERS ("*" allows every Jellyfin user). Disabled
+#      Jellyfin accounts are always refused.
+#
+# Roles: "admin" can do everything. "user" is read-only: GET requests only, and not the
+# private /<ADMIN_PATH> board. This is enforced here, in one place, for every route, so a
+# new endpoint is read-only for non-admins by default.
+#
+# The cookie is stateless: "v2.<payload>.<HMAC>", signed with a key derived from a
+# persistent secret + the local username and password. The payload holds the username,
+# role, expiry and (for Jellyfin sessions) the Jellyfin user id. Consequences:
 #   - sessions survive a restart (the secret is stored in a 0600 file, or set
 #     SESSION_SECRET in .env to manage it yourself);
 #   - changing DASHBOARD_PASSWORD (or deleting the secret file) logs everybody out;
+#   - Jellyfin sessions are re-checked against Jellyfin every few minutes, so disabling,
+#     demoting or un-listing a user takes effect without waiting for the cookie to expire.
+#     If Jellyfin can't be reached the last known role is kept;
 #   - "Log out" clears the cookie in that browser but can't revoke a copy of it
 #     elsewhere before it expires — rotate the secret for that.
 DASHBOARD_USERNAME = os.environ.get("DASHBOARD_USERNAME", "")
 DASHBOARD_PASSWORD = os.environ.get("DASHBOARD_PASSWORD", "")
+JELLYFIN_LOGIN = os.environ.get("JELLYFIN_LOGIN", "").strip().lower() in ("1", "true", "yes", "on")
+_allowed_raw = [u.strip() for u in os.environ.get("DASHBOARD_ALLOWED_USERS", "").split(",") if u.strip()]
+ALLOW_ALL_JELLYFIN_USERS = "*" in _allowed_raw
+DASHBOARD_ALLOWED_USERS = {u.casefold() for u in _allowed_raw if u != "*"}
+LOCAL_LOGIN_CONFIGURED = bool(DASHBOARD_USERNAME and DASHBOARD_PASSWORD)
+AUTH_CONFIGURED = LOCAL_LOGIN_CONFIGURED or JELLYFIN_LOGIN
 
-if not DASHBOARD_USERNAME or not DASHBOARD_PASSWORD:
-    print("[SECURITY WARNING] DASHBOARD_USERNAME and/or DASHBOARD_PASSWORD are not "
-          "set in .env. Every request to this app will be rejected until both are "
-          "set — see .env.example. This app has no other access control.")
+if not AUTH_CONFIGURED:
+    print("[SECURITY WARNING] Neither DASHBOARD_USERNAME/DASHBOARD_PASSWORD nor "
+          "JELLYFIN_LOGIN=true is set in .env. Every request to this app will be "
+          "rejected until one is — see .env.example. This app has no other access control.")
+elif JELLYFIN_LOGIN and not LOCAL_LOGIN_CONFIGURED:
+    print("[auth] JELLYFIN_LOGIN is on but DASHBOARD_USERNAME/DASHBOARD_PASSWORD aren't set: "
+          "there is no local fallback, so nobody can sign in while Jellyfin is down.")
+if JELLYFIN_LOGIN and not ALLOW_ALL_JELLYFIN_USERS and not DASHBOARD_ALLOWED_USERS:
+    print("[auth] Jellyfin login is on: only Jellyfin administrators can sign in. Set "
+          "DASHBOARD_ALLOWED_USERS to let named non-admin users in as read-only.")
 
 SESSION_COOKIE = "dashboard_session"
 try:
@@ -62,7 +92,10 @@ except ValueError:
     SESSION_DAYS = 30.0
 SESSION_SHORT_HOURS = 12   # lifetime when "Keep me signed in" is unticked (cookie also ends with the browser session)
 LOGIN_MAX_FAILS = 5        # failed logins from one IP before it's locked out ...
+LOGIN_USER_MAX_FAILS = 10  # ... or against one username (from anywhere) ...
 LOGIN_LOCKOUT_SECS = 60    # ... for this long
+JF_RECHECK_SECS = 300      # how often a Jellyfin session is re-checked against Jellyfin
+JF_RETRY_SECS = 30         # ... and how soon to retry when Jellyfin couldn't be reached
 
 
 def _load_session_secret() -> bytes:
@@ -90,7 +123,7 @@ def _load_session_secret() -> bytes:
 
 
 def _session_key() -> bytes:
-    # Bound to the username + password, so changing either one invalidates every session.
+    # Bound to the local username + password, so changing either one invalidates every session.
     return hmac.new(_load_session_secret(),
                     f"{DASHBOARD_USERNAME}\0{DASHBOARD_PASSWORD}".encode(),
                     hashlib.sha256).digest()
@@ -98,27 +131,57 @@ def _session_key() -> bytes:
 _SESSION_KEY = _session_key()
 
 
-def _make_session_token(lifetime_secs: float) -> str:
-    body = f"v1.{int(time.time() + lifetime_secs)}.{secrets.token_urlsafe(9)}"
+def _b64e(raw: bytes) -> str:
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def _b64d(text: str) -> bytes:
+    return base64.urlsafe_b64decode(text + "=" * (-len(text) % 4))
+
+
+def _make_session_token(lifetime_secs: float, username: str, role: str,
+                        source: str, jf_user_id: str = "") -> str:
+    payload = {"u": username, "r": role, "s": source, "i": jf_user_id,
+               "e": int(time.time() + lifetime_secs), "n": secrets.token_urlsafe(6)}
+    body = "v2." + _b64e(json.dumps(payload, separators=(",", ":")).encode())
     sig = hmac.new(_SESSION_KEY, body.encode(), hashlib.sha256).hexdigest()
     return f"{body}.{sig}"
 
 
-def _session_token_valid(token: str) -> bool:
+def _read_session(token: str) -> Optional[Dict[str, Any]]:
+    """The cookie's payload if its signature and expiry are good, else None."""
     try:
-        version, expiry, nonce, sig = token.split(".")
-        if version != "v1" or int(expiry) < time.time():
-            return False
-    except (ValueError, AttributeError):
-        return False
-    good = hmac.new(_SESSION_KEY, f"{version}.{expiry}.{nonce}".encode(), hashlib.sha256).hexdigest()
-    return hmac.compare_digest(sig, good)
+        version, b64, sig = token.split(".")
+        if version != "v2":
+            return None
+        good = hmac.new(_SESSION_KEY, f"{version}.{b64}".encode(), hashlib.sha256).hexdigest()
+        if not hmac.compare_digest(sig, good):
+            return None
+        data = json.loads(_b64d(b64))
+        if int(data["e"]) < time.time():
+            return None
+        if data.get("r") not in ("admin", "user") or data.get("s") not in ("local", "jellyfin"):
+            return None
+        if not isinstance(data.get("u"), str):
+            return None
+        return data
+    except (ValueError, KeyError, TypeError, AttributeError):
+        return None
 
 
 def _credentials_match(username: str, password: str) -> bool:
     # compare_digest on bytes: constant-time, and safe with non-ASCII input.
+    if not LOCAL_LOGIN_CONFIGURED:
+        return False
     return (secrets.compare_digest(username.encode(), DASHBOARD_USERNAME.encode())
             & secrets.compare_digest(password.encode(), DASHBOARD_PASSWORD.encode()))
+
+
+def _is_browser(request: Request) -> bool:
+    # Browsers send "Mozilla/5.0 ..." (and, on HTTPS/localhost, Sec-Fetch-* headers); curl and
+    # scripts don't. A browser that once saved this site's old Basic-auth prompt keeps re-sending
+    # that header on every request, which would make "Log out" do nothing, so Basic is for scripts only.
+    return "sec-fetch-mode" in request.headers or "mozilla" in request.headers.get("user-agent", "").lower()
 
 
 def _basic_header_valid(header: str) -> bool:
@@ -138,14 +201,115 @@ def _safe_next(target: str) -> str:
     return "/"
 
 
+# --- Jellyfin as the login provider ---
+
+def _role_from_jellyfin_user(user: Dict[str, Any]) -> Optional[str]:
+    """'admin' / 'user' for a Jellyfin user object, or None if they may not use the dashboard."""
+    policy = user.get("Policy") or {}
+    if policy.get("IsDisabled"):
+        return None
+    if policy.get("IsAdministrator"):
+        return "admin"
+    if ALLOW_ALL_JELLYFIN_USERS or str(user.get("Name", "")).casefold() in DASHBOARD_ALLOWED_USERS:
+        return "user"
+    return None
+
+
+async def _jellyfin_authenticate(username: str, password: str) -> tuple:
+    """Ask Jellyfin to check a login. Returns ("ok", user_dict), ("denied", None) or ("unreachable", None)."""
+    # A fixed device id per username, so repeated logins reuse one entry in Jellyfin's device list.
+    device_id = hashlib.sha256(f"dashboard-login:{username.casefold()}".encode()).hexdigest()[:32]
+    client_header = (f'MediaBrowser Client="Dashboard", Device="Dashboard login", '
+                     f'DeviceId="{device_id}", Version="1.0"')
+    try:
+        async with httpx.AsyncClient(timeout=6.0) as client:
+            res = await client.post(f"{JELLYFIN_URL}/Users/AuthenticateByName",
+                                    json={"Username": username, "Pw": password},
+                                    headers={"Authorization": client_header, "Accept": "application/json"})
+            if res.status_code in (400, 401, 403):
+                return "denied", None
+            if res.status_code != 200:
+                return "unreachable", None
+            data = res.json()
+            user = data.get("User")
+            if not isinstance(user, dict) or not user.get("Id"):
+                return "unreachable", None
+            token = data.get("AccessToken")
+            if token:   # we only wanted the yes/no: drop the access token Jellyfin just issued
+                with contextlib.suppress(httpx.HTTPError):
+                    await client.post(f"{JELLYFIN_URL}/Sessions/Logout",
+                                      headers={"Authorization": f'MediaBrowser Token="{token}"'})
+            return "ok", user
+    except (httpx.HTTPError, ValueError):
+        return "unreachable", None
+
+
+_jf_role_cache: Dict[str, tuple] = {}   # jellyfin user id -> (checked_at, role or None)
+
+
+async def _jellyfin_session_role(session: Dict[str, Any]) -> Optional[str]:
+    """The role a Jellyfin-sourced session has right now (None = no longer allowed in)."""
+    if not JELLYFIN_LOGIN:
+        return None    # Jellyfin login was switched off: those sessions stop working
+    uid = session.get("i") or ""
+    if not uid or not JELLYFIN_API_KEY:
+        return session["r"]    # can't re-check; keep what the cookie says
+    now = time.time()
+    cached = _jf_role_cache.get(uid)
+    if cached and now - cached[0] < JF_RECHECK_SECS:
+        return cached[1]
+    fallback = cached[1] if cached else session["r"]
+    role: Optional[str] = fallback
+    stamp = now - JF_RECHECK_SECS + JF_RETRY_SECS    # on failure, try again in JF_RETRY_SECS
+    try:
+        async with httpx.AsyncClient(timeout=3.0) as client:
+            res = await client.get(f"{JELLYFIN_URL}/Users/{quote(uid, safe='')}", headers=_jf_headers())
+        if res.status_code == 404:
+            role, stamp = None, now          # the user was deleted
+        elif res.status_code == 200:
+            role, stamp = _role_from_jellyfin_user(res.json()), now
+    except (httpx.HTTPError, ValueError):
+        pass
+    _jf_role_cache[uid] = (stamp, role)
+    return role
+
+
+async def _identify(request: Request) -> Optional[tuple]:
+    """(username, role) for the request's session cookie or Basic header, else None."""
+    session = _read_session(request.cookies.get(SESSION_COOKIE, ""))
+    if session:
+        if session["s"] == "local":
+            if LOCAL_LOGIN_CONFIGURED:
+                return session["u"], session["r"]
+        else:
+            role = await _jellyfin_session_role(session)
+            if role:
+                return session["u"], role
+    if not _is_browser(request) and _basic_header_valid(request.headers.get("authorization", "")):
+        return DASHBOARD_USERNAME, "admin"
+    return None
+
+
+def _user_may(method: str, path: str) -> bool:
+    """What a read-only ("user") account may request."""
+    if path == "/logout":
+        return method == "POST"
+    if path == f"/{ADMIN_PATH}" or path.startswith(f"/{ADMIN_PATH}/"):
+        return False
+    return method in ("GET", "HEAD")
+
+
 _login_fails: Dict[str, List[float]] = {}
 
-def _login_locked(ip: str) -> int:
-    """Seconds left on this IP's lockout (0 = not locked)."""
+def _login_locked(key: str, max_fails: int = LOGIN_MAX_FAILS) -> int:
+    """Seconds left on this key's ("ip:..." / "user:...") lockout (0 = not locked)."""
     now = time.time()
-    recent = [t for t in _login_fails.get(ip, []) if now - t < LOGIN_LOCKOUT_SECS]
-    _login_fails[ip] = recent
-    if len(recent) >= LOGIN_MAX_FAILS:
+    if len(_login_fails) > 5000:    # keys can be attacker-chosen usernames: don't grow forever
+        for k in [k for k, v in _login_fails.items() if not v or now - v[-1] >= LOGIN_LOCKOUT_SECS]:
+            del _login_fails[k]
+    recent = [t for t in _login_fails.get(key, []) if now - t < LOGIN_LOCKOUT_SECS]
+    _login_fails[key] = recent
+    if len(recent) >= max_fails:
         return int(LOGIN_LOCKOUT_SECS - (now - recent[0])) + 1
     return 0
 
@@ -167,14 +331,17 @@ async def require_login(request: Request, call_next):
     path = request.url.path
     if path == "/login":
         return await call_next(request)
-    if not DASHBOARD_USERNAME or not DASHBOARD_PASSWORD:
+    if not AUTH_CONFIGURED:
         # Fail closed: never run unauthenticated just because .env is incomplete.
         return JSONResponse(status_code=500, content={
             "detail": "Dashboard authentication is not configured. Set DASHBOARD_USERNAME "
-                      "and DASHBOARD_PASSWORD in .env — see .env.example."})
-    if _session_token_valid(request.cookies.get(SESSION_COOKIE, "")):
-        return await call_next(request)
-    if _basic_header_valid(request.headers.get("authorization", "")):
+                      "and DASHBOARD_PASSWORD (or JELLYFIN_LOGIN=true) in .env — see .env.example."})
+    ident = await _identify(request)
+    if ident:
+        request.state.username, request.state.role = ident
+        if request.state.role != "admin" and not _user_may(request.method, path):
+            return JSONResponse(status_code=403, content={
+                "detail": "This account is read-only: only dashboard admins can do that."})
         return await call_next(request)
     wants_page = request.method == "GET" and "text/html" in request.headers.get("accept", "")
     if wants_page:
@@ -191,8 +358,10 @@ def _render_login(error: str = "", next_url: str = "/", status_code: int = 200, 
             break
     else:
         raise HTTPException(status_code=404, detail="login.html file not found.")
+    hint = "Use your Jellyfin username and password." if JELLYFIN_LOGIN else ""
     page = (page.replace("{{DASHBOARD_NAME}}", html.escape(DASHBOARD_NAME))
                 .replace("{{ERROR}}", html.escape(error))
+                .replace("{{HINT}}", html.escape(hint))
                 .replace("{{NEXT}}", html.escape(next_url, quote=True)))
     headers = {"Cache-Control": "no-store"}
     if retry_after:
@@ -202,7 +371,7 @@ def _render_login(error: str = "", next_url: str = "/", status_code: int = 200, 
 
 @app.get("/login", include_in_schema=False)
 async def login_page(request: Request, next: str = "/"):
-    if _session_token_valid(request.cookies.get(SESSION_COOKIE, "")):
+    if AUTH_CONFIGURED and await _identify(request):
         return RedirectResponse(_safe_next(next), status_code=303)
     return _render_login(next_url=_safe_next(next))
 
@@ -215,21 +384,43 @@ async def login_submit(request: Request):
         return _render_login("Request too large.", "/", 413)
     form = {k: v[0] for k, v in parse_qs(raw.decode("utf-8", "replace")).items()}
     next_url = _safe_next(form.get("next", "/"))
-    ip = request.client.host if request.client else "?"
-    wait = _login_locked(ip)
+    username = form.get("username", "").strip()[:100]
+    password = form.get("password", "")
+    ip_key = f"ip:{request.client.host if request.client else '?'}"
+    user_key = f"user:{username.casefold()}"
+    wait = max(_login_locked(ip_key), _login_locked(user_key, LOGIN_USER_MAX_FAILS))
     if wait:
         return _render_login(f"Too many failed attempts. Try again in {wait} seconds.", next_url, 429, wait)
-    if not DASHBOARD_USERNAME or not DASHBOARD_PASSWORD:
-        return _render_login("Login isn't configured: set DASHBOARD_USERNAME and DASHBOARD_PASSWORD in .env.", next_url, 500)
-    if not _credentials_match(form.get("username", ""), form.get("password", "")):
-        _login_fails.setdefault(ip, []).append(time.time())
+    if not AUTH_CONFIGURED:
+        return _render_login("Login isn't configured: set DASHBOARD_USERNAME and DASHBOARD_PASSWORD "
+                             "(or JELLYFIN_LOGIN=true) in .env.", next_url, 500)
+
+    who: Optional[tuple] = None    # (username, role, source, jellyfin user id)
+    if _credentials_match(username, password):
+        who = (DASHBOARD_USERNAME, "admin", "local", "")
+    elif JELLYFIN_LOGIN and username and password:
+        outcome, jf_user = await _jellyfin_authenticate(username, password)
+        if outcome == "unreachable":
+            fallback = " Sign in with the local admin account instead." if LOCAL_LOGIN_CONFIGURED else ""
+            return _render_login(f"Couldn't reach Jellyfin to check that login.{fallback}", next_url, 503)
+        if outcome == "ok" and jf_user:
+            role = _role_from_jellyfin_user(jf_user)
+            if not role:
+                return _render_login("That Jellyfin account isn't allowed to use this dashboard.", next_url, 403)
+            who = (str(jf_user.get("Name") or username), role, "jellyfin", str(jf_user["Id"]))
+            _jf_role_cache[who[3]] = (time.time(), role)
+    if not who:
+        for key in (ip_key, user_key):
+            _login_fails.setdefault(key, []).append(time.time())
         await asyncio.sleep(0.5)   # slows down guessing even before the lockout kicks in
         return _render_login("Wrong username or password.", next_url, 401)
-    _login_fails.pop(ip, None)
+
+    _login_fails.pop(ip_key, None)
+    _login_fails.pop(user_key, None)
     remember = form.get("remember") == "on"
     lifetime = SESSION_DAYS * 86400 if remember else SESSION_SHORT_HOURS * 3600
     resp = RedirectResponse(next_url, status_code=303)
-    resp.set_cookie(SESSION_COOKIE, _make_session_token(lifetime),
+    resp.set_cookie(SESSION_COOKIE, _make_session_token(lifetime, who[0], who[1], who[2], who[3]),
                     max_age=int(lifetime) if remember else None,   # no max_age = ends when the browser closes
                     httponly=True, samesite="lax", secure=_cookie_secure(request), path="/")
     return resp
@@ -242,6 +433,12 @@ async def logout():
     resp = RedirectResponse("/login", status_code=303)
     resp.delete_cookie(SESSION_COOKIE, path="/")
     return resp
+
+
+@app.get("/api/me", include_in_schema=False)
+async def whoami(request: Request):
+    """Who the dashboard thinks you are: shown next to the Log out button."""
+    return {"username": request.state.username, "role": request.state.role}
 
 # No CORS middleware: the frontend is served by this same app (same origin),
 # so cross-origin access isn't needed. If you ever need cross-origin access, add
