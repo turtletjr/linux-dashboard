@@ -38,7 +38,7 @@ DASHBOARD_NAME = " ".join(os.environ.get("DASHBOARD_NAME", "").split())[:40] or 
 # request without one is redirected to /login; an API/fetch request without one
 # gets a plain 401 (no WWW-Authenticate header, so the browser never pops its
 # native Basic Auth dialog). An `Authorization: Basic` header is still accepted
-# (local admin only) so curl/scripts keep working.
+# (local admin only, and not from browsers, see _is_browser) so curl/scripts keep working.
 #
 # Two ways to sign in:
 #   1. The local admin account: DASHBOARD_USERNAME / DASHBOARD_PASSWORD in .env. Always an
@@ -177,6 +177,13 @@ def _credentials_match(username: str, password: str) -> bool:
             & secrets.compare_digest(password.encode(), DASHBOARD_PASSWORD.encode()))
 
 
+def _is_browser(request: Request) -> bool:
+    # Browsers send "Mozilla/5.0 ..." (and, on HTTPS/localhost, Sec-Fetch-* headers); curl and
+    # scripts don't. A browser that once saved this site's old Basic-auth prompt keeps re-sending
+    # that header on every request, which would make "Log out" do nothing, so Basic is for scripts only.
+    return "sec-fetch-mode" in request.headers or "mozilla" in request.headers.get("user-agent", "").lower()
+
+
 def _basic_header_valid(header: str) -> bool:
     if not header.lower().startswith("basic "):
         return False
@@ -278,7 +285,7 @@ async def _identify(request: Request) -> Optional[tuple]:
             role = await _jellyfin_session_role(session)
             if role:
                 return session["u"], role
-    if _basic_header_valid(request.headers.get("authorization", "")):
+    if not _is_browser(request) and _basic_header_valid(request.headers.get("authorization", "")):
         return DASHBOARD_USERNAME, "admin"
     return None
 

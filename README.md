@@ -325,6 +325,8 @@ How the session works:
 - API calls without a valid session get a plain `401` (the page then sends you
   to the login). For scripts, an `Authorization: Basic` header with the same
   username/password still works, e.g. `curl -u tim:password http://host:8000/api/...`.
+  Browsers' own Basic headers are ignored (a browser that remembered the old pop-up login
+  would otherwise stay signed in after *Log out*), so use `curl`/scripts for this.
 
 A few things worth understanding about that setup:
 
