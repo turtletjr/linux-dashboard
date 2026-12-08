@@ -23,6 +23,7 @@ common homelab services.
 - [Architecture](#architecture)
 - [Prerequisites](#prerequisites)
 - [Installation](#installation)
+- [Installing the services](#installing-the-services)
 - [Configuration reference](#configuration-reference)
 - [Running as a systemd service](#running-as-a-systemd-service)
 - [Components](#components)
@@ -154,6 +155,30 @@ rather than erroring.
 For anything beyond a quick test, see
 [Running as a systemd service](#running-as-a-systemd-service) below so it
 survives reboots and terminal closes.
+
+## Installing the services
+
+The dashboard only talks to these services; it doesn't install them. Each one is optional:
+leave its settings out of `.env` and its widget just says it isn't configured. The links go to
+each project's own install guide (the right place for current, distro-specific steps); the notes
+say how this dashboard was set up on Debian, natively (no Docker), and what to put in `.env`.
+
+| Service | Install guide | Notes for this dashboard |
+|---------|---------------|--------------------------|
+| Jellyfin | [jellyfin.org/docs → Linux](https://jellyfin.org/docs/general/installation/linux) | Debian/Ubuntu: the official APT repository (or `sudo apt install extrepo && sudo extrepo enable jellyfin`, then `sudo apt install jellyfin`). Web UI on port 8096. Create an API key under *Dashboard → API Keys* → `JELLYFIN_URL`, `JELLYFIN_API_KEY`. |
+| Pi-hole (v6+) | [docs.pi-hole.net → Installation](https://docs.pi-hole.net/main/basic-install/) | Official installer: `curl -sSL https://install.pi-hole.net \| bash` (or download `basic-install.sh` and read it first). Then follow its post-install steps to point your router / Tailscale DNS at it. Needs v6 (session API) → `PIHOLE_URL`, `PIHOLE_PASSWORD`. |
+| Sonarr | [Servarr wiki → Sonarr on Linux](https://wiki.servarr.com/sonarr/installation/linux) | Official install script from [sonarr.tv](https://sonarr.tv/#downloads-linux) sets up a systemd service. Port 8989; API key under *Settings → General* → `SONARR_URL`, `SONARR_API_KEY`. |
+| Radarr | [Servarr wiki → Radarr on Linux](https://wiki.servarr.com/radarr/installation/linux) | The community [Servarr install script](https://wiki.servarr.com/install-script) handles it (pick Radarr). Port 7878 → `RADARR_URL`, `RADARR_API_KEY`. |
+| Prowlarr | [Servarr wiki → Prowlarr on Linux](https://wiki.servarr.com/prowlarr/installation/linux) | Same Servarr install script (pick Prowlarr). Port 9696. Only used for the health banner → `PROWLARR_URL`, `PROWLARR_API_KEY`. |
+| Seerr | [docs.seerr.dev → Getting Started](https://docs.seerr.dev/getting-started/) | Docker is the project's recommended route; this setup builds from source (the *Build From Source* page there) in `/opt/seerr/app` as user `seerr` with a systemd unit. If `next build` stops at an upgrade prompt, run `CI=true pnpm build:next 2>&1 \| cat`. Port 5055; API key under *Settings → General* → `SEERR_URL`, `SEERR_API_KEY`. |
+| qBittorrent | [qBittorrent wiki → running without a desktop (WebUI + systemd)](https://github.com/qbittorrent/qBittorrent/wiki/Running-qBittorrent-without-X-server-(WebUI-only,-systemd-service-set-up,-Ubuntu-15.04-or-newer)) | `sudo apt install qbittorrent-nox`, run it as a systemd service, set a WebUI password → `QBITTORRENT_URL`, `QBITTORRENT_USERNAME`, `QBITTORRENT_PASSWORD`. |
+| WireGuard | [wireguard.com/install](https://www.wireguard.com/install/) | `sudo apt install wireguard`. Windscribe configs come from Windscribe's [WireGuard config generator](https://windscribe.com/getconfig/wireguard); drop the downloaded `.conf` files in `/etc/wireguard/locations/` and install `windscribe-switch` (step 6 above). |
+| Tailscale | [tailscale.com → Install on Linux](https://tailscale.com/kb/1031/install-linux) | `curl -fsSL https://tailscale.com/install.sh \| sh`, then `sudo tailscale up`. Set `TAILSCALE_IP` so widget links work away from home. If a WireGuard VPN takes the default route, keep tailnet traffic on Tailscale with `sudo ip rule add to 100.64.0.0/10 lookup 52 priority 5` (table 52 is Tailscale's). |
+| ADB (optional) | [Android developers → adb](https://developer.android.com/tools/adb) | Not needed: the TV Remote opens apps over the remote protocol. Only a fallback: `sudo apt install adb`, enable network debugging on the TV, `adb connect <tv-ip>:5555` once and accept the prompt. |
+| smartmontools, ffmpeg | Debian packages | `sudo apt install smartmontools` for drive health; `ffprobe` comes with Jellyfin (`jellyfin-ffmpeg`) or `sudo apt install ffmpeg`. |
+
+Check the exact `.env` names against the [Configuration reference](#configuration-reference) and
+`.env.example`.
 
 ## Configuration reference
 
