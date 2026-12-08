@@ -661,8 +661,7 @@
                 });
                 if (res.ok) {
                     const d = await res.json().catch(() => ({}));
-                    showTvMessage(d.method === 'adb' ? `Launching ${label}...`
-                        : `Launch request sent for ${label} (the TV may ignore it)`, false);
+                    showTvMessage(d.method === 'adb' ? `Opened ${label} (via ADB fallback)` : `Opened ${label}`, false);
                 } else {
                     const err = await res.json().catch(() => ({}));
                     showTvMessage(err.detail || `TV error ${res.status}`, true);
@@ -978,7 +977,7 @@
             if (castBusy) return;
             castBusy = true;
             btn.disabled = true;
-            showCastMessage(`Opening "${name}" on ${(tvCurrent() || {}).name || 'the TV'}...`, false, true);
+            showCastMessage(`Opening "${name}" on ${(tvCurrent() || {}).name || 'the TV'} (waiting for Wholphin)...`, false, true);
             try {
                 const res = await fetch('/api/tv/open', {
                     method: 'POST',

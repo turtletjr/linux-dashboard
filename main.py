@@ -16,7 +16,7 @@ import time
 import traceback
 from typing import Dict, Any, List, Literal, Optional
 from fastapi import FastAPI, HTTPException, BackgroundTasks, Request
-from fastapi.responses import HTMLResponse, JSONResponse, RedirectResponse, Response
+from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, RedirectResponse, Response
 from pydantic import BaseModel
 from dotenv import load_dotenv
 import httpx
@@ -3001,17 +3001,22 @@ TV_KEYS = frozenset({
     "MEDIA_REWIND", "MEDIA_FAST_FORWARD", "MEDIA_PREVIOUS", "MEDIA_NEXT",
     "CAPTIONS",
 })
-# id -> {label, package, link?}. Edit to match what is on your TV. The package of whatever
-# is in the foreground is shown in the widget, which is the easiest way to find the right one.
-# Launching prefers ADB (opens any installed app by package name; see TV_ADB below). Without
-# ADB it falls back to `link`, a deep link the TV hands to whichever app registered for it -
-# some TVs, including the TCL this was built on, reject package links and open the wrong app
-# for unknown ones, so a link is only worth setting for apps known to handle it.
+# id -> {label, package, link}. Edit to match what is on your TV. The package of whatever is in
+# the foreground is shown in the widget, which is the easiest way to find the right one.
+# Apps are opened the way the Google TV phone app does it: over the remote connection the D-pad
+# already uses, the dashboard asks the TV to open `link`, and the TV hands it to the app that
+# registered for it (no ADB needed). Whether it worked is checked by watching the TV's foreground
+# app turn into `package`. Package-only links (market://launch?id=...) are rejected by some TVs,
+# including the TCL this was built on, so each app needs a link it registers itself:
+#   Wholphin: wholphin://view (its own scheme; with no item it opens the home screen)
+#   YouTube TV / Apple TV: their web addresses, which the apps claim on Android TV.
+# ADB (see TV_ADB below) is only a fallback for when the TV doesn't open the right app.
 TV_APPS: Dict[str, Dict[str, str]] = {
-    "wholphin": {"label": "Wholphin", "package": "com.github.damontecres.wholphin"},
-    "youtubetv": {"label": "YouTube TV", "package": "com.google.android.youtube.tvunplugged"},
-    "appletv": {"label": "Apple TV", "package": "com.apple.atve.androidtv.appletv"},
+    "wholphin": {"label": "Wholphin", "package": "com.github.damontecres.wholphin", "link": "wholphin://view"},
+    "youtubetv": {"label": "YouTube TV", "package": "com.google.android.youtube.tvunplugged", "link": "https://tv.youtube.com"},
+    "appletv": {"label": "Apple TV", "package": "com.apple.atve.androidtv.appletv", "link": "https://tv.apple.com"},
 }
+TV_LAUNCH_CONFIRM_SECONDS = 6.0   # how long to watch for the app to come to the front
 # Button logos are image files you supply: static/tv-icons/<app id>.svg (or .png / .webp / .jpg),
 # e.g. static/tv-icons/appletv.svg. An app with no file just shows its name. The files are not
 # bundled because they are the apps' own trademarked artwork; take them from each app's brand page.
@@ -3030,9 +3035,10 @@ def _tv_icon_path(app_id: str) -> Any:
     return None
 _PACKAGE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$")
 
-# ADB over the network (TV: Developer options -> USB/network debugging; Pi: `apt install adb`,
-# then `adb connect <tv-ip>:5555` once and accept the prompt on the TV). Used only to launch
-# apps. Set TV_ADB=0 to turn it off.
+# Optional fallback: ADB over the network (TV: Developer options -> USB/network debugging; Pi:
+# `apt install adb`, then `adb connect <tv-ip>:5555` once and accept the prompt on the TV). Only
+# used when opening a link over the remote connection didn't bring the right app up. Set TV_ADB=0
+# (or don't install adb) to never use it.
 TV_ADB_PORT = os.environ.get("TV_ADB_PORT", "5555").strip() or "5555"
 ADB_BIN = shutil.which("adb") if os.environ.get("TV_ADB", "1").strip() != "0" else None
 _adb_lock = asyncio.Lock()
@@ -3391,29 +3397,49 @@ async def tv_send_key(payload: TvKeyRequest):
     _tv_send(remote.send_key_command, key, "SHORT")
     return {"status": "sent", "key": key, "tv": dev.id}
 
+async def _tv_open_link(dev: TvDevice, link: str, package: str) -> Dict[str, Any]:
+    """Asks the TV to open a link over the remote connection - the same request the Google TV
+    phone app sends - and watches the foreground app to see whether `package` came up.
+
+    Returns {"confirmed": bool, "already": bool, "other": <package that came up instead, or "">}.
+    The TV never answers the request itself, so the foreground app is the only evidence."""
+    remote = await _tv_ready(dev)
+    before = dev.state["current_app"]
+    _tv_send(remote.send_launch_app_command, link)
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + TV_LAUNCH_CONFIRM_SECONDS
+    while loop.time() < deadline:
+        await asyncio.sleep(0.25)
+        if dev.state["current_app"] == package and before != package:
+            return {"confirmed": True, "already": False, "other": ""}
+    now = dev.state["current_app"]
+    if now == package:            # it was already in front; the link was delivered to it
+        return {"confirmed": True, "already": True, "other": ""}
+    return {"confirmed": False, "already": False, "other": now if now != before else ""}
+
 @app.post("/api/tv/app")
 async def tv_launch_app(payload: TvAppRequest):
     entry = TV_APPS.get(payload.app)
     if not entry:
         raise HTTPException(status_code=404, detail="Unknown app")
     dev = _tv_get(payload.tv)
-    adb_error = ""
+    problem = ""
+    if entry.get("link"):
+        result = await _tv_open_link(dev, entry["link"], entry["package"])
+        if result["confirmed"]:
+            return {"status": "launched", "app": payload.app, "method": "remote", "tv": dev.id}
+        problem = (f"The TV opened {result['other']} instead of {entry['label']}" if result["other"]
+                   else f"The TV didn't open {entry['label']} (is it installed?)")
+        print(f"[TV Remote] {problem} for link {entry['link']!r} on {dev.name}")
     if ADB_BIN:
         try:
             await _adb_launch(dev.ip, entry["package"])
             return {"status": "launched", "app": payload.app, "method": "adb", "tv": dev.id}
         except RuntimeError as e:
-            adb_error = str(e)
-            if not entry.get("link"):
-                raise HTTPException(status_code=502, detail=adb_error) from None
-    # Fallback: ask the TV to open a deep link. The TV answers asynchronously, so a rejection
-    # can't be detected here - the response says "requested", not "launched".
-    link = entry.get("link")
-    if not link:     # a bare package name is not a link: TVs reject it or open the wrong app
-        raise HTTPException(status_code=503, detail=f"Launching {entry['label']} needs ADB: install adb and authorize this machine (see the README)")
-    remote = await _tv_ready(dev)
-    _tv_send(remote.send_launch_app_command, link)
-    return {"status": "requested", "app": payload.app, "method": "link", "adb_error": adb_error, "tv": dev.id}
+            problem = f"{problem}; ADB fallback failed too: {e}" if problem else str(e)
+    elif not entry.get("link"):
+        problem = f"{entry['label']} has no link in TV_APPS and ADB isn't set up, so it can't be opened"
+    raise HTTPException(status_code=502, detail=problem)
 
 @app.post("/api/tv/discover")
 async def tv_discover():
@@ -3519,7 +3545,8 @@ async def tv_pair_finish(tv_id: str, payload: TvPairRequest):
 
 # --- Open on TV: browse Jellyfin here, open the title's page in Wholphin on the TV ---
 # Wholphin ignores play commands sent through Jellyfin (its session advertises none), but it does
-# accept a wholphin:// link, which the dashboard sends over ADB. The link opens the item's page
+# accept a wholphin:// link, which the dashboard asks the TV to open over the remote connection
+# (ADB is only a fallback). The link opens the item's page
 # (a movie's or a show's); pressing Play is left to the remote. TV_JELLYFIN_CLIENT is matched against each Jellyfin
 # session's client / device name (case-insensitive) to find the TV's Jellyfin user; set
 # TV_JELLYFIN_USER_ID to skip that lookup.
@@ -3623,16 +3650,24 @@ async def tv_open(payload: TvOpenRequest):
     if item.get("Type") not in _CAST_TYPES:
         raise HTTPException(status_code=400, detail="Only movies, shows and episodes can be opened on the TV")
     dev = _tv_get(payload.tv)
-    if not ADB_BIN:
-        raise HTTPException(status_code=503, detail=(
-            "Opening titles on the TV needs ADB: install adb and authorize this machine (see the README)"
-        ))
+    wholphin = TV_APPS.get("wholphin", {}).get("package", "com.github.damontecres.wholphin")
+    method = "remote"
     try:
         server_id, user_id = await _jf_server_id(), await _tv_jellyfin_user_id(dev)
         if not (_JF_GUID_RE.fullmatch(server_id) and _JF_GUID_RE.fullmatch(user_id)):
             raise HTTPException(status_code=502, detail="Jellyfin returned an unexpected server or user id")
         link = f"wholphin://play?serverId={server_id}&userId={user_id}&itemId={payload.item_id}"
-        await _adb_open_link(dev.ip, link)
+        if not _WHOLPHIN_LINK_RE.fullmatch(link):
+            raise HTTPException(status_code=502, detail="Couldn't build a valid Wholphin link")
+        result = await _tv_open_link(dev, link, wholphin)
+        if not result["confirmed"]:
+            problem = (f"The TV opened {result['other']} instead of Wholphin" if result["other"]
+                       else "The TV didn't open Wholphin - is it installed and signed in?")
+            if not ADB_BIN:
+                raise HTTPException(status_code=502, detail=problem)
+            print(f"[Open on TV] {problem}; trying ADB")
+            await _adb_open_link(dev.ip, link)
+            method = "adb"
     except HTTPException:
         raise
     except RuntimeError as e:
@@ -3642,8 +3677,8 @@ async def tv_open(payload: TvOpenRequest):
         # instead of a bare "Error 500".
         traceback.print_exc()
         raise HTTPException(status_code=502, detail=f"Unexpected error: {type(e).__name__}: {e}") from None
-    print(f"[Open on TV] {item.get('Name')!r} on {dev.name}")
-    return {"status": "opened", "name": item.get("Name"), "tv": dev.id}
+    print(f"[Open on TV] {item.get('Name')!r} on {dev.name} via {method}")
+    return {"status": "opened", "name": item.get("Name"), "tv": dev.id, "method": method}
 
 # --- Sonarr: add a show, and the download queue joined to qBittorrent ---
 # Optional integration: with no SONARR_API_KEY the two widgets just say Sonarr isn't configured.
@@ -3695,6 +3730,64 @@ async def _sonarr(method: str, path: str, params: Any = None, body: Any = None, 
 async def _sonarr_json(method: str, path: str, params: Any = None, body: Any = None, timeout: float = 8.0) -> Any:
     return await _arr_json_call("Sonarr", SONARR_URL, SONARR_API_KEY, "SONARR_API_KEY", method, path, params, body, timeout)
 
+def _is_image(res: Any) -> bool:
+    return res is not None and res.status_code == 200 and res.headers.get("content-type", "").startswith("image/")
+
+async def _fetch_remote_poster(url: str) -> Any:
+    """Fetches a poster from an outside image host (TVDB/TMDB/fanart) named by Sonarr/Radarr itself.
+    Redirects are followed only while they stay on https. Returns the response, or None."""
+    try:
+        async with httpx.AsyncClient(timeout=8.0, follow_redirects=True, max_redirects=3) as client:
+            res = await client.get(url)
+    except httpx.HTTPError:
+        return None
+    return res if res.url.scheme == "https" else None
+
+def _poster_remote_url(images: Any) -> str:
+    for img in images or []:
+        url = str(img.get("remoteUrl") or "")
+        if img.get("coverType") == "poster" and url.startswith("https://"):
+            return url
+    return ""
+
+# Library item id -> the poster's outside address, for titles whose local cover Sonarr/Radarr hasn't
+# made (yet): a newly added title, or one whose artwork download failed.
+_library_poster_urls: Dict[Any, str] = {}
+
+async def _library_poster(label: str, call: Any, kind: str, item_id: int) -> Response:
+    """Poster for a title already in Sonarr/Radarr. Tries its resized cover, then the full-size one,
+    then the outside image the title's own record points at. Each step only counts if it returns an image
+    (an unknown /MediaCover path makes Sonarr/Radarr answer 200 with their web page)."""
+    errors = 0
+    for name in ("poster-250.jpg", "poster.jpg"):
+        try:
+            res = await call("GET", f"/MediaCover/{item_id}/{name}", timeout=6.0)
+        except HTTPException:
+            errors += 1
+            continue
+        if _is_image(res):
+            return Response(content=res.content, media_type=res.headers["content-type"],
+                            headers={"Cache-Control": "private, max-age=3600"})
+    key = (kind, item_id)
+    url = _library_poster_urls.get(key, "")
+    if not url:
+        try:
+            res = await call("GET", f"/api/v3/{kind}/{item_id}", timeout=6.0)
+            url = _poster_remote_url(res.json().get("images")) if res.status_code == 200 else ""
+        except (HTTPException, ValueError, AttributeError):
+            url = ""
+        if url:
+            if len(_library_poster_urls) > 500:
+                _library_poster_urls.clear()
+            _library_poster_urls[key] = url
+    res = await _fetch_remote_poster(url) if url else None
+    if _is_image(res):
+        return Response(content=res.content, media_type=res.headers["content-type"],
+                        headers={"Cache-Control": "private, max-age=3600"})
+    if errors == 2 and not url:
+        raise HTTPException(status_code=502, detail=f"{label} unreachable")
+    raise HTTPException(status_code=404, detail="No poster")
+
 def _image_response(res: httpx.Response) -> Response:
     """Pass an upstream poster on to the browser, or a clean 404/502 when there isn't one."""
     ctype = res.headers.get("content-type", "")
@@ -3722,17 +3815,14 @@ async def sonarr_poster(series_id: int = 0, tvdb: int = 0):
     """Poster for a show: from Sonarr's own cover cache for shows already in the library (series_id),
     or the remote image Sonarr's lookup pointed at for one that isn't (tvdb). Sent through this app so
     the browser needs no route to Sonarr and the API key never leaves the server."""
-    try:
-        if series_id > 0:
-            res = await _sonarr("GET", f"/MediaCover/{series_id}/poster-250.jpg", timeout=6.0)
-        elif tvdb in _sonarr_poster_urls:
-            # Plain client, no Sonarr key: this goes to an outside image host.
-            async with httpx.AsyncClient(timeout=6.0, follow_redirects=False) as client:
-                res = await client.get(_sonarr_poster_urls[tvdb])
-        else:
-            raise HTTPException(status_code=404, detail="No poster")
-    except httpx.HTTPError:
-        raise HTTPException(status_code=502, detail="Poster unreachable") from None
+    if series_id > 0:
+        return await _library_poster("Sonarr", _sonarr, "series", series_id)
+    if tvdb not in _sonarr_poster_urls:
+        raise HTTPException(status_code=404, detail="No poster")
+    # Plain client, no Sonarr key: this goes to an outside image host.
+    res = await _fetch_remote_poster(_sonarr_poster_urls[tvdb])
+    if res is None:
+        raise HTTPException(status_code=502, detail="Poster unreachable")
     return _image_response(res)
 
 @app.get("/api/sonarr/options")
@@ -3888,16 +3978,13 @@ async def radarr_poster(movie_id: int = 0, tmdb: int = 0):
     """Poster for a movie: Radarr's own cover cache for one already in the library (movie_id), or the remote
     image Radarr's lookup pointed at for one that isn't (tmdb). Sent through this app so the browser needs
     no route to Radarr and the API key never leaves the server."""
-    try:
-        if movie_id > 0:
-            res = await _radarr("GET", f"/MediaCover/{movie_id}/poster-250.jpg", timeout=6.0)
-        elif tmdb in _radarr_poster_urls:
-            async with httpx.AsyncClient(timeout=6.0, follow_redirects=False) as client:
-                res = await client.get(_radarr_poster_urls[tmdb])
-        else:
-            raise HTTPException(status_code=404, detail="No poster")
-    except httpx.HTTPError:
-        raise HTTPException(status_code=502, detail="Poster unreachable") from None
+    if movie_id > 0:
+        return await _library_poster("Radarr", _radarr, "movie", movie_id)
+    if tmdb not in _radarr_poster_urls:
+        raise HTTPException(status_code=404, detail="No poster")
+    res = await _fetch_remote_poster(_radarr_poster_urls[tmdb])
+    if res is None:
+        raise HTTPException(status_code=502, detail="Poster unreachable")
     return _image_response(res)
 
 @app.get("/api/radarr/options")
@@ -4392,14 +4479,16 @@ async def seerr_request_action(request_id: int, payload: SeerrActionRequest):
 @app.get("/api/seerr/poster")
 async def seerr_poster(type: Literal["movie", "tv"] = "movie", tmdb: int = 0):
     """Poster for a request. Only the image Seerr itself named for that title is fetched (from TMDB's image host)."""
-    path = (_seerr_titles.get((type, tmdb)) or {}).get("poster_path", "")
+    info = _seerr_titles.get((type, tmdb))
+    if info is None and tmdb > 0 and SEERR_API_KEY:
+        # Not remembered (e.g. the dashboard restarted while the page stayed open): ask Seerr again.
+        info = await _seerr_title("movie" if type == "movie" else "tv", tmdb)
+    path = (info or {}).get("poster_path", "")
     if not _SEERR_POSTER_PATH_RE.fullmatch(path or ""):
         raise HTTPException(status_code=404, detail="No poster")
-    try:
-        async with httpx.AsyncClient(timeout=6.0, follow_redirects=False) as client:
-            res = await client.get(f"{SEERR_IMAGE_BASE}{path}")
-    except httpx.HTTPError:
-        raise HTTPException(status_code=502, detail="Poster unreachable") from None
+    res = await _fetch_remote_poster(f"{SEERR_IMAGE_BASE}{path}")
+    if res is None:
+        raise HTTPException(status_code=502, detail="Poster unreachable")
     return _image_response(res)
 
 # --- Combined requests: Seerr requests plus titles added straight into Radarr / Sonarr ---
