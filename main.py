@@ -3009,12 +3009,15 @@ TV_KEYS = frozenset({
 # app turn into `package`. Package-only links (market://launch?id=...) are rejected by some TVs,
 # including the TCL this was built on, so each app needs a link it registers itself:
 #   Wholphin: wholphin://view (its own scheme; with no item it opens the home screen)
-#   YouTube TV / Apple TV: their web addresses, which the apps claim on Android TV.
+#   YouTube TV / Apple TV: their web addresses, wrapped as android-app://<package>/https/<host>.
+#   A bare https link is also claimed by other apps (browser, YouTube), so the TV shows an
+#   "Open with" chooser first; the android-app:// form names the package, so the TV opens the
+#   web address straight in that app.
 # ADB (see TV_ADB below) is only a fallback for when the TV doesn't open the right app.
 TV_APPS: Dict[str, Dict[str, str]] = {
     "wholphin": {"label": "Wholphin", "package": "com.github.damontecres.wholphin", "link": "wholphin://view"},
-    "youtubetv": {"label": "YouTube TV", "package": "com.google.android.youtube.tvunplugged", "link": "https://tv.youtube.com"},
-    "appletv": {"label": "Apple TV", "package": "com.apple.atve.androidtv.appletv", "link": "https://tv.apple.com"},
+    "youtubetv": {"label": "YouTube TV", "package": "com.google.android.youtube.tvunplugged", "link": "android-app://com.google.android.youtube.tvunplugged/https/tv.youtube.com"},
+    "appletv": {"label": "Apple TV", "package": "com.apple.atve.androidtv.appletv", "link": "android-app://com.apple.atve.androidtv.appletv/https/tv.apple.com"},
 }
 TV_LAUNCH_CONFIRM_SECONDS = 6.0   # how long to watch for the app to come to the front
 # Button logos are image files you supply: static/tv-icons/<app id>.svg (or .png / .webp / .jpg),
