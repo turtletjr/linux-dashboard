@@ -3730,6 +3730,64 @@ async def _sonarr(method: str, path: str, params: Any = None, body: Any = None, 
 async def _sonarr_json(method: str, path: str, params: Any = None, body: Any = None, timeout: float = 8.0) -> Any:
     return await _arr_json_call("Sonarr", SONARR_URL, SONARR_API_KEY, "SONARR_API_KEY", method, path, params, body, timeout)
 
+def _is_image(res: Any) -> bool:
+    return res is not None and res.status_code == 200 and res.headers.get("content-type", "").startswith("image/")
+
+async def _fetch_remote_poster(url: str) -> Any:
+    """Fetches a poster from an outside image host (TVDB/TMDB/fanart) named by Sonarr/Radarr itself.
+    Redirects are followed only while they stay on https. Returns the response, or None."""
+    try:
+        async with httpx.AsyncClient(timeout=8.0, follow_redirects=True, max_redirects=3) as client:
+            res = await client.get(url)
+    except httpx.HTTPError:
+        return None
+    return res if res.url.scheme == "https" else None
+
+def _poster_remote_url(images: Any) -> str:
+    for img in images or []:
+        url = str(img.get("remoteUrl") or "")
+        if img.get("coverType") == "poster" and url.startswith("https://"):
+            return url
+    return ""
+
+# Library item id -> the poster's outside address, for titles whose local cover Sonarr/Radarr hasn't
+# made (yet): a newly added title, or one whose artwork download failed.
+_library_poster_urls: Dict[Any, str] = {}
+
+async def _library_poster(label: str, call: Any, kind: str, item_id: int) -> Response:
+    """Poster for a title already in Sonarr/Radarr. Tries its resized cover, then the full-size one,
+    then the outside image the title's own record points at. Each step only counts if it returns an image
+    (an unknown /MediaCover path makes Sonarr/Radarr answer 200 with their web page)."""
+    errors = 0
+    for name in ("poster-250.jpg", "poster.jpg"):
+        try:
+            res = await call("GET", f"/MediaCover/{item_id}/{name}", timeout=6.0)
+        except HTTPException:
+            errors += 1
+            continue
+        if _is_image(res):
+            return Response(content=res.content, media_type=res.headers["content-type"],
+                            headers={"Cache-Control": "private, max-age=3600"})
+    key = (kind, item_id)
+    url = _library_poster_urls.get(key, "")
+    if not url:
+        try:
+            res = await call("GET", f"/api/v3/{kind}/{item_id}", timeout=6.0)
+            url = _poster_remote_url(res.json().get("images")) if res.status_code == 200 else ""
+        except (HTTPException, ValueError, AttributeError):
+            url = ""
+        if url:
+            if len(_library_poster_urls) > 500:
+                _library_poster_urls.clear()
+            _library_poster_urls[key] = url
+    res = await _fetch_remote_poster(url) if url else None
+    if _is_image(res):
+        return Response(content=res.content, media_type=res.headers["content-type"],
+                        headers={"Cache-Control": "private, max-age=3600"})
+    if errors == 2 and not url:
+        raise HTTPException(status_code=502, detail=f"{label} unreachable")
+    raise HTTPException(status_code=404, detail="No poster")
+
 def _image_response(res: httpx.Response) -> Response:
     """Pass an upstream poster on to the browser, or a clean 404/502 when there isn't one."""
     ctype = res.headers.get("content-type", "")
@@ -3757,17 +3815,14 @@ async def sonarr_poster(series_id: int = 0, tvdb: int = 0):
     """Poster for a show: from Sonarr's own cover cache for shows already in the library (series_id),
     or the remote image Sonarr's lookup pointed at for one that isn't (tvdb). Sent through this app so
     the browser needs no route to Sonarr and the API key never leaves the server."""
-    try:
-        if series_id > 0:
-            res = await _sonarr("GET", f"/MediaCover/{series_id}/poster-250.jpg", timeout=6.0)
-        elif tvdb in _sonarr_poster_urls:
-            # Plain client, no Sonarr key: this goes to an outside image host.
-            async with httpx.AsyncClient(timeout=6.0, follow_redirects=False) as client:
-                res = await client.get(_sonarr_poster_urls[tvdb])
-        else:
-            raise HTTPException(status_code=404, detail="No poster")
-    except httpx.HTTPError:
-        raise HTTPException(status_code=502, detail="Poster unreachable") from None
+    if series_id > 0:
+        return await _library_poster("Sonarr", _sonarr, "series", series_id)
+    if tvdb not in _sonarr_poster_urls:
+        raise HTTPException(status_code=404, detail="No poster")
+    # Plain client, no Sonarr key: this goes to an outside image host.
+    res = await _fetch_remote_poster(_sonarr_poster_urls[tvdb])
+    if res is None:
+        raise HTTPException(status_code=502, detail="Poster unreachable")
     return _image_response(res)
 
 @app.get("/api/sonarr/options")
@@ -3923,16 +3978,13 @@ async def radarr_poster(movie_id: int = 0, tmdb: int = 0):
     """Poster for a movie: Radarr's own cover cache for one already in the library (movie_id), or the remote
     image Radarr's lookup pointed at for one that isn't (tmdb). Sent through this app so the browser needs
     no route to Radarr and the API key never leaves the server."""
-    try:
-        if movie_id > 0:
-            res = await _radarr("GET", f"/MediaCover/{movie_id}/poster-250.jpg", timeout=6.0)
-        elif tmdb in _radarr_poster_urls:
-            async with httpx.AsyncClient(timeout=6.0, follow_redirects=False) as client:
-                res = await client.get(_radarr_poster_urls[tmdb])
-        else:
-            raise HTTPException(status_code=404, detail="No poster")
-    except httpx.HTTPError:
-        raise HTTPException(status_code=502, detail="Poster unreachable") from None
+    if movie_id > 0:
+        return await _library_poster("Radarr", _radarr, "movie", movie_id)
+    if tmdb not in _radarr_poster_urls:
+        raise HTTPException(status_code=404, detail="No poster")
+    res = await _fetch_remote_poster(_radarr_poster_urls[tmdb])
+    if res is None:
+        raise HTTPException(status_code=502, detail="Poster unreachable")
     return _image_response(res)
 
 @app.get("/api/radarr/options")
@@ -4427,14 +4479,16 @@ async def seerr_request_action(request_id: int, payload: SeerrActionRequest):
 @app.get("/api/seerr/poster")
 async def seerr_poster(type: Literal["movie", "tv"] = "movie", tmdb: int = 0):
     """Poster for a request. Only the image Seerr itself named for that title is fetched (from TMDB's image host)."""
-    path = (_seerr_titles.get((type, tmdb)) or {}).get("poster_path", "")
+    info = _seerr_titles.get((type, tmdb))
+    if info is None and tmdb > 0 and SEERR_API_KEY:
+        # Not remembered (e.g. the dashboard restarted while the page stayed open): ask Seerr again.
+        info = await _seerr_title("movie" if type == "movie" else "tv", tmdb)
+    path = (info or {}).get("poster_path", "")
     if not _SEERR_POSTER_PATH_RE.fullmatch(path or ""):
         raise HTTPException(status_code=404, detail="No poster")
-    try:
-        async with httpx.AsyncClient(timeout=6.0, follow_redirects=False) as client:
-            res = await client.get(f"{SEERR_IMAGE_BASE}{path}")
-    except httpx.HTTPError:
-        raise HTTPException(status_code=502, detail="Poster unreachable") from None
+    res = await _fetch_remote_poster(f"{SEERR_IMAGE_BASE}{path}")
+    if res is None:
+        raise HTTPException(status_code=502, detail="Poster unreachable")
     return _image_response(res)
 
 # --- Combined requests: Seerr requests plus titles added straight into Radarr / Sonarr ---
