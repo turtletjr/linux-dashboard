@@ -4627,6 +4627,67 @@ async def arr_health():
     items.sort(key=lambda i: 0 if i["level"] == "error" else 1)
     return {"items": items, "sources": cached["sources"]}
 
+# --- Widget links: where each widget's "open" button takes the browser ---
+# The *_URL settings above are what the dashboard itself talks to (often a LAN address).
+# The browser may be anywhere on the tailnet, so links swap a local host (LAN, loopback,
+# localhost) for TAILSCALE_IP and keep the scheme and port. Public hostnames are left alone.
+# <SERVICE>_LINK (e.g. SEERR_LINK=https://requests.example.com) overrides one service outright.
+TAILSCALE_IP = os.environ.get("TAILSCALE_IP", "").strip()
+_LINK_HOST_RE = re.compile(r"^[A-Za-z0-9.-]+$")
+
+def _link_host() -> str:
+    """TAILSCALE_IP as a URL host (IPv6 gets brackets), or '' if unset or not a valid IP/hostname."""
+    if not TAILSCALE_IP:
+        return ""
+    try:
+        ip = ipaddress.ip_address(TAILSCALE_IP.strip("[]"))
+        return f"[{ip}]" if ip.version == 6 else str(ip)
+    except ValueError:
+        return TAILSCALE_IP if _LINK_HOST_RE.match(TAILSCALE_IP) else ""
+
+if TAILSCALE_IP and not _link_host():
+    print(f"[Config Warning] TAILSCALE_IP={TAILSCALE_IP!r} isn't an IP address or hostname; widget links will use the service URLs as-is.")
+
+def _is_local_host(host: str) -> bool:
+    if host.lower() in ("localhost", "") or host.lower().endswith((".local", ".lan", ".home.arpa")):
+        return True
+    try:
+        ip = ipaddress.ip_address(host)
+    except ValueError:
+        return False
+    return ip.is_private or ip.is_loopback or ip.is_link_local
+
+def _service_link(name: str, base_url: str, path: str = "/") -> str:
+    override = os.environ.get(f"{name.upper()}_LINK", "").strip()
+    if override:
+        return override if override.lower().startswith(("http://", "https://")) else ""
+    if not base_url:
+        return ""
+    parsed = httpx.URL(base_url)
+    host = _link_host()
+    if host and _is_local_host(parsed.host):
+        netloc = f"{host}:{parsed.port}" if parsed.port else host
+    else:
+        netloc = parsed.netloc.decode("ascii")
+    return f"{parsed.scheme}://{netloc}{path}"
+
+@app.get("/api/links")
+async def service_links():
+    """Browser-facing links for each service's own web UI, used by the widget headers."""
+    pihole_base = PIHOLE_URL.rstrip("/")
+    if pihole_base.endswith("/api"):
+        pihole_base = pihole_base[:-4]
+    links = {
+        "jellyfin": _service_link("jellyfin", JELLYFIN_URL),
+        "pihole": _service_link("pihole", pihole_base, "/admin/"),
+        "qbittorrent": _service_link("qbittorrent", QBITTORRENT_URL),
+        "sonarr": _service_link("sonarr", SONARR_URL),
+        "radarr": _service_link("radarr", RADARR_URL),
+        "seerr": _service_link("seerr", SEERR_URL, "/login"),
+        "prowlarr": _service_link("prowlarr", PROWLARR_URL),
+    }
+    return {k: v for k, v in links.items() if v}
+
 if __name__ == "__main__":
     import uvicorn
     uvicorn.run(app, host="0.0.0.0", port=8000)
