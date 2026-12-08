@@ -3001,17 +3001,22 @@ TV_KEYS = frozenset({
     "MEDIA_REWIND", "MEDIA_FAST_FORWARD", "MEDIA_PREVIOUS", "MEDIA_NEXT",
     "CAPTIONS",
 })
-# id -> {label, package, link?}. Edit to match what is on your TV. The package of whatever
-# is in the foreground is shown in the widget, which is the easiest way to find the right one.
-# Launching prefers ADB (opens any installed app by package name; see TV_ADB below). Without
-# ADB it falls back to `link`, a deep link the TV hands to whichever app registered for it -
-# some TVs, including the TCL this was built on, reject package links and open the wrong app
-# for unknown ones, so a link is only worth setting for apps known to handle it.
+# id -> {label, package, link}. Edit to match what is on your TV. The package of whatever is in
+# the foreground is shown in the widget, which is the easiest way to find the right one.
+# Apps are opened the way the Google TV phone app does it: over the remote connection the D-pad
+# already uses, the dashboard asks the TV to open `link`, and the TV hands it to the app that
+# registered for it (no ADB needed). Whether it worked is checked by watching the TV's foreground
+# app turn into `package`. Package-only links (market://launch?id=...) are rejected by some TVs,
+# including the TCL this was built on, so each app needs a link it registers itself:
+#   Wholphin: wholphin://view (its own scheme; with no item it opens the home screen)
+#   YouTube TV / Apple TV: their web addresses, which the apps claim on Android TV.
+# ADB (see TV_ADB below) is only a fallback for when the TV doesn't open the right app.
 TV_APPS: Dict[str, Dict[str, str]] = {
-    "wholphin": {"label": "Wholphin", "package": "com.github.damontecres.wholphin"},
-    "youtubetv": {"label": "YouTube TV", "package": "com.google.android.youtube.tvunplugged"},
-    "appletv": {"label": "Apple TV", "package": "com.apple.atve.androidtv.appletv"},
+    "wholphin": {"label": "Wholphin", "package": "com.github.damontecres.wholphin", "link": "wholphin://view"},
+    "youtubetv": {"label": "YouTube TV", "package": "com.google.android.youtube.tvunplugged", "link": "https://tv.youtube.com"},
+    "appletv": {"label": "Apple TV", "package": "com.apple.atve.androidtv.appletv", "link": "https://tv.apple.com"},
 }
+TV_LAUNCH_CONFIRM_SECONDS = 6.0   # how long to watch for the app to come to the front
 # Button logos are image files you supply: static/tv-icons/<app id>.svg (or .png / .webp / .jpg),
 # e.g. static/tv-icons/appletv.svg. An app with no file just shows its name. The files are not
 # bundled because they are the apps' own trademarked artwork; take them from each app's brand page.
@@ -3030,9 +3035,10 @@ def _tv_icon_path(app_id: str) -> Any:
     return None
 _PACKAGE_RE = re.compile(r"^[A-Za-z][A-Za-z0-9_]*(\.[A-Za-z0-9_]+)+$")
 
-# ADB over the network (TV: Developer options -> USB/network debugging; Pi: `apt install adb`,
-# then `adb connect <tv-ip>:5555` once and accept the prompt on the TV). Used only to launch
-# apps. Set TV_ADB=0 to turn it off.
+# Optional fallback: ADB over the network (TV: Developer options -> USB/network debugging; Pi:
+# `apt install adb`, then `adb connect <tv-ip>:5555` once and accept the prompt on the TV). Only
+# used when opening a link over the remote connection didn't bring the right app up. Set TV_ADB=0
+# (or don't install adb) to never use it.
 TV_ADB_PORT = os.environ.get("TV_ADB_PORT", "5555").strip() or "5555"
 ADB_BIN = shutil.which("adb") if os.environ.get("TV_ADB", "1").strip() != "0" else None
 _adb_lock = asyncio.Lock()
@@ -3391,29 +3397,49 @@ async def tv_send_key(payload: TvKeyRequest):
     _tv_send(remote.send_key_command, key, "SHORT")
     return {"status": "sent", "key": key, "tv": dev.id}
 
+async def _tv_open_link(dev: TvDevice, link: str, package: str) -> Dict[str, Any]:
+    """Asks the TV to open a link over the remote connection - the same request the Google TV
+    phone app sends - and watches the foreground app to see whether `package` came up.
+
+    Returns {"confirmed": bool, "already": bool, "other": <package that came up instead, or "">}.
+    The TV never answers the request itself, so the foreground app is the only evidence."""
+    remote = await _tv_ready(dev)
+    before = dev.state["current_app"]
+    _tv_send(remote.send_launch_app_command, link)
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + TV_LAUNCH_CONFIRM_SECONDS
+    while loop.time() < deadline:
+        await asyncio.sleep(0.25)
+        if dev.state["current_app"] == package and before != package:
+            return {"confirmed": True, "already": False, "other": ""}
+    now = dev.state["current_app"]
+    if now == package:            # it was already in front; the link was delivered to it
+        return {"confirmed": True, "already": True, "other": ""}
+    return {"confirmed": False, "already": False, "other": now if now != before else ""}
+
 @app.post("/api/tv/app")
 async def tv_launch_app(payload: TvAppRequest):
     entry = TV_APPS.get(payload.app)
     if not entry:
         raise HTTPException(status_code=404, detail="Unknown app")
     dev = _tv_get(payload.tv)
-    adb_error = ""
+    problem = ""
+    if entry.get("link"):
+        result = await _tv_open_link(dev, entry["link"], entry["package"])
+        if result["confirmed"]:
+            return {"status": "launched", "app": payload.app, "method": "remote", "tv": dev.id}
+        problem = (f"The TV opened {result['other']} instead of {entry['label']}" if result["other"]
+                   else f"The TV didn't open {entry['label']} (is it installed?)")
+        print(f"[TV Remote] {problem} for link {entry['link']!r} on {dev.name}")
     if ADB_BIN:
         try:
             await _adb_launch(dev.ip, entry["package"])
             return {"status": "launched", "app": payload.app, "method": "adb", "tv": dev.id}
         except RuntimeError as e:
-            adb_error = str(e)
-            if not entry.get("link"):
-                raise HTTPException(status_code=502, detail=adb_error) from None
-    # Fallback: ask the TV to open a deep link. The TV answers asynchronously, so a rejection
-    # can't be detected here - the response says "requested", not "launched".
-    link = entry.get("link")
-    if not link:     # a bare package name is not a link: TVs reject it or open the wrong app
-        raise HTTPException(status_code=503, detail=f"Launching {entry['label']} needs ADB: install adb and authorize this machine (see the README)")
-    remote = await _tv_ready(dev)
-    _tv_send(remote.send_launch_app_command, link)
-    return {"status": "requested", "app": payload.app, "method": "link", "adb_error": adb_error, "tv": dev.id}
+            problem = f"{problem}; ADB fallback failed too: {e}" if problem else str(e)
+    elif not entry.get("link"):
+        problem = f"{entry['label']} has no link in TV_APPS and ADB isn't set up, so it can't be opened"
+    raise HTTPException(status_code=502, detail=problem)
 
 @app.post("/api/tv/discover")
 async def tv_discover():
@@ -3519,7 +3545,8 @@ async def tv_pair_finish(tv_id: str, payload: TvPairRequest):
 
 # --- Open on TV: browse Jellyfin here, open the title's page in Wholphin on the TV ---
 # Wholphin ignores play commands sent through Jellyfin (its session advertises none), but it does
-# accept a wholphin:// link, which the dashboard sends over ADB. The link opens the item's page
+# accept a wholphin:// link, which the dashboard asks the TV to open over the remote connection
+# (ADB is only a fallback). The link opens the item's page
 # (a movie's or a show's); pressing Play is left to the remote. TV_JELLYFIN_CLIENT is matched against each Jellyfin
 # session's client / device name (case-insensitive) to find the TV's Jellyfin user; set
 # TV_JELLYFIN_USER_ID to skip that lookup.
@@ -3623,16 +3650,24 @@ async def tv_open(payload: TvOpenRequest):
     if item.get("Type") not in _CAST_TYPES:
         raise HTTPException(status_code=400, detail="Only movies, shows and episodes can be opened on the TV")
     dev = _tv_get(payload.tv)
-    if not ADB_BIN:
-        raise HTTPException(status_code=503, detail=(
-            "Opening titles on the TV needs ADB: install adb and authorize this machine (see the README)"
-        ))
+    wholphin = TV_APPS.get("wholphin", {}).get("package", "com.github.damontecres.wholphin")
+    method = "remote"
     try:
         server_id, user_id = await _jf_server_id(), await _tv_jellyfin_user_id(dev)
         if not (_JF_GUID_RE.fullmatch(server_id) and _JF_GUID_RE.fullmatch(user_id)):
             raise HTTPException(status_code=502, detail="Jellyfin returned an unexpected server or user id")
         link = f"wholphin://play?serverId={server_id}&userId={user_id}&itemId={payload.item_id}"
-        await _adb_open_link(dev.ip, link)
+        if not _WHOLPHIN_LINK_RE.fullmatch(link):
+            raise HTTPException(status_code=502, detail="Couldn't build a valid Wholphin link")
+        result = await _tv_open_link(dev, link, wholphin)
+        if not result["confirmed"]:
+            problem = (f"The TV opened {result['other']} instead of Wholphin" if result["other"]
+                       else "The TV didn't open Wholphin - is it installed and signed in?")
+            if not ADB_BIN:
+                raise HTTPException(status_code=502, detail=problem)
+            print(f"[Open on TV] {problem}; trying ADB")
+            await _adb_open_link(dev.ip, link)
+            method = "adb"
     except HTTPException:
         raise
     except RuntimeError as e:
@@ -3642,8 +3677,8 @@ async def tv_open(payload: TvOpenRequest):
         # instead of a bare "Error 500".
         traceback.print_exc()
         raise HTTPException(status_code=502, detail=f"Unexpected error: {type(e).__name__}: {e}") from None
-    print(f"[Open on TV] {item.get('Name')!r} on {dev.name}")
-    return {"status": "opened", "name": item.get("Name"), "tv": dev.id}
+    print(f"[Open on TV] {item.get('Name')!r} on {dev.name} via {method}")
+    return {"status": "opened", "name": item.get("Name"), "tv": dev.id, "method": method}
 
 # --- Sonarr: add a show, and the download queue joined to qBittorrent ---
 # Optional integration: with no SONARR_API_KEY the two widgets just say Sonarr isn't configured.
