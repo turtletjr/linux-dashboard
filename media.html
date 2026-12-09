@@ -52,6 +52,9 @@
       .widget-head:hover .widget-toggle { color: rgb(226, 232, 240); background-color: rgba(51, 65, 85, 0.6); }
       .widget-toggle svg { width: 1rem; height: 1rem; transition: transform .2s ease; }
       .widget-card.is-collapsed .widget-toggle svg { transform: rotate(-90deg); }
+      /* A merged card holds several sections; each keeps its own small heading. */
+      .widget-section { display: flex; flex-direction: column; min-width: 0; }
+      .widget-section-divided { margin-top: 1.25rem; padding-top: 1.25rem; border-top: 1px solid rgba(51, 65, 85, 0.6); }
 
       /* --- TV remote buttons --- */
       .tv-btn {
@@ -117,221 +120,238 @@
         <div class="grid grid-cols-1 lg:grid-cols-3 gap-4 lg:gap-6 lg:items-start mb-6">
             <!-- Media column: watching -->
             <div class="contents lg:flex lg:flex-col lg:gap-6">
-            <!-- Active Streams (Jellyfin) Widget -->
-            <div class="widget-card justify-between min-h-[160px]">
-                <div class="flex items-center justify-between mb-3">
-                    <h2 data-link="jellyfin" class="text-sm font-semibold tracking-wide text-slate-400 uppercase flex items-center gap-2">
-                        <i data-lucide="play-circle" class="w-4 h-4 text-purple-400"></i> Active Streams
-                    </h2>
-                </div>
-                <div id="jellyfin-activity-container" class="space-y-2 flex-1 overflow-y-auto max-h-[110px] pr-1"></div>
-                <div class="text-[10px] font-mono text-slate-500 text-right mt-2 border-t border-slate-700/40 pt-1">Server engine: <span id="jf-version">v--</span></div>
-            </div>
-
-            <!-- TV Remote Widget -->
             <div class="widget-card">
                 <h2 class="text-sm font-semibold tracking-wide text-slate-400 uppercase mb-3 flex items-center gap-2">
-                    <i data-lucide="tv" class="w-4 h-4 text-purple-400"></i> TV Remote
-                    <span id="tv-status-badge" class="ml-auto text-[10px] px-2 py-0.5 font-sans font-semibold rounded normal-case bg-slate-700 text-slate-400">Offline</span>
+                    <i data-lucide="monitor-play" class="w-4 h-4 text-purple-400"></i> Watch
                 </h2>
-                <div class="space-y-3">
-                    <div class="space-y-2">
-                        <div class="flex items-center gap-2">
-                            <select id="tv-select" aria-label="Which TV"
-                                    class="min-w-0 flex-1 rounded-lg bg-slate-900/60 border border-slate-700 px-2 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"></select>
-                            <button id="tv-find-btn" type="button" class="tv-btn px-2 shrink-0" style="min-height:2rem" title="Find or add TVs" data-tv-find><i data-lucide="search"></i></button>
-                            <button id="tv-rename-btn" type="button" class="tv-btn px-2 shrink-0" style="min-height:2rem" title="Rename this TV" data-tv-rename><i data-lucide="pencil"></i></button>
-                            <button id="tv-remove-btn" type="button" class="tv-btn px-2 shrink-0" style="min-height:2rem" title="Remove this TV" data-tv-remove><i data-lucide="trash-2"></i></button>
-                        </div>
-                        <div id="tv-pair-panel" class="hidden rounded-lg bg-amber-500/5 border border-amber-500/20 p-2 space-y-2">
-                            <div id="tv-pair-text" class="text-[11px] text-amber-300"></div>
-                            <div id="tv-pair-start-row" class="hidden">
-                                <button type="button" class="tv-btn px-3 w-full" style="min-height:2rem" data-tv-pair-start>Start pairing</button>
+    <!-- Active Streams (Jellyfin) Widget -->
+                <div class="widget-section justify-between min-h-[160px]">
+                    <div class="flex items-center justify-between mb-3">
+                        <h3 data-link="jellyfin" class="text-xs font-semibold tracking-wide text-slate-500 uppercase flex items-center gap-2">
+                            <i data-lucide="play-circle" class="w-4 h-4 text-purple-400"></i> Active Streams
+                        </h3>
+                    </div>
+                    <div id="jellyfin-activity-container" class="space-y-2 flex-1 overflow-y-auto max-h-[110px] pr-1"></div>
+                    <div class="text-[10px] font-mono text-slate-500 text-right mt-2 border-t border-slate-700/40 pt-1">Server engine: <span id="jf-version">v--</span></div>
+                </div>
+
+                <!-- TV Remote Widget -->
+                <div class="widget-section widget-section-divided">
+                    <h3 class="text-xs font-semibold tracking-wide text-slate-500 uppercase mb-3 flex items-center gap-2">
+                        <i data-lucide="tv" class="w-4 h-4 text-purple-400"></i> TV Remote
+                        <span id="tv-status-badge" class="ml-auto text-[10px] px-2 py-0.5 font-sans font-semibold rounded normal-case bg-slate-700 text-slate-400">Offline</span>
+                    </h3>
+                    <div class="space-y-3">
+                        <div class="space-y-2">
+                            <div class="flex items-center gap-2">
+                                <select id="tv-select" aria-label="Which TV"
+                                        class="min-w-0 flex-1 rounded-lg bg-slate-900/60 border border-slate-700 px-2 py-1.5 text-sm text-slate-200 focus:outline-none focus:border-emerald-500"></select>
+                                <button id="tv-find-btn" type="button" class="tv-btn px-2 shrink-0" style="min-height:2rem" title="Find or add TVs" data-tv-find><i data-lucide="search"></i></button>
+                                <button id="tv-rename-btn" type="button" class="tv-btn px-2 shrink-0" style="min-height:2rem" title="Rename this TV" data-tv-rename><i data-lucide="pencil"></i></button>
+                                <button id="tv-remove-btn" type="button" class="tv-btn px-2 shrink-0" style="min-height:2rem" title="Remove this TV" data-tv-remove><i data-lucide="trash-2"></i></button>
                             </div>
-                            <div id="tv-pair-code-row" class="hidden">
+                            <div id="tv-pair-panel" class="hidden rounded-lg bg-amber-500/5 border border-amber-500/20 p-2 space-y-2">
+                                <div id="tv-pair-text" class="text-[11px] text-amber-300"></div>
+                                <div id="tv-pair-start-row" class="hidden">
+                                    <button type="button" class="tv-btn px-3 w-full" style="min-height:2rem" data-tv-pair-start>Start pairing</button>
+                                </div>
+                                <div id="tv-pair-code-row" class="hidden">
+                                    <div class="flex items-center gap-2">
+                                        <input id="tv-pair-code" type="text" maxlength="6" autocomplete="off" autocapitalize="characters" spellcheck="false"
+                                               placeholder="Code on the TV" aria-label="Pairing code shown on the TV"
+                                               class="min-w-0 flex-1 rounded-lg bg-slate-900/60 border border-slate-700 px-2 py-1.5 text-sm font-mono uppercase text-slate-200 placeholder-slate-500 focus:outline-none focus:border-emerald-500">
+                                        <button type="button" class="tv-btn px-3 shrink-0" style="min-height:2rem" data-tv-pair-finish>Pair</button>
+                                    </div>
+                                </div>
+                            </div>
+                            <div id="tv-find-panel" class="hidden rounded-lg bg-slate-900/40 border border-slate-700/50 p-2 space-y-2">
                                 <div class="flex items-center gap-2">
-                                    <input id="tv-pair-code" type="text" maxlength="6" autocomplete="off" autocapitalize="characters" spellcheck="false"
-                                           placeholder="Code on the TV" aria-label="Pairing code shown on the TV"
-                                           class="min-w-0 flex-1 rounded-lg bg-slate-900/60 border border-slate-700 px-2 py-1.5 text-sm font-mono uppercase text-slate-200 placeholder-slate-500 focus:outline-none focus:border-emerald-500">
-                                    <button type="button" class="tv-btn px-3 shrink-0" style="min-height:2rem" data-tv-pair-finish>Pair</button>
+                                    <div class="text-[10px] font-mono uppercase tracking-wide text-slate-500 flex-1">Find TVs</div>
+                                    <button type="button" class="tv-btn px-2" style="min-height:1.5rem" data-tv-find>Search again</button>
+                                    <button type="button" class="tv-btn px-2" style="min-height:1.5rem" data-tv-find-close title="Close">&times;</button>
+                                </div>
+                                <div id="tv-find-status" class="text-[11px] font-mono text-slate-400"></div>
+                                <div id="tv-find-list" class="space-y-2 max-h-56 overflow-y-auto pr-1"></div>
+                                <div class="flex items-center gap-2 border-t border-slate-700/40 pt-2">
+                                    <input id="tv-add-ip" type="text" inputmode="decimal" autocomplete="off" placeholder="Or enter an IP address" aria-label="TV IP address"
+                                           class="min-w-0 flex-1 rounded-lg bg-slate-900/60 border border-slate-700 px-2 py-1.5 text-sm font-mono text-slate-200 placeholder-slate-500 focus:outline-none focus:border-emerald-500">
+                                    <button type="button" class="tv-btn px-3 shrink-0" style="min-height:2rem" data-tv-add-manual>Add</button>
                                 </div>
                             </div>
                         </div>
-                        <div id="tv-find-panel" class="hidden rounded-lg bg-slate-900/40 border border-slate-700/50 p-2 space-y-2">
-                            <div class="flex items-center gap-2">
-                                <div class="text-[10px] font-mono uppercase tracking-wide text-slate-500 flex-1">Find TVs</div>
-                                <button type="button" class="tv-btn px-2" style="min-height:1.5rem" data-tv-find>Search again</button>
-                                <button type="button" class="tv-btn px-2" style="min-height:1.5rem" data-tv-find-close title="Close">&times;</button>
-                            </div>
-                            <div id="tv-find-status" class="text-[11px] font-mono text-slate-400"></div>
-                            <div id="tv-find-list" class="space-y-2 max-h-56 overflow-y-auto pr-1"></div>
-                            <div class="flex items-center gap-2 border-t border-slate-700/40 pt-2">
-                                <input id="tv-add-ip" type="text" inputmode="decimal" autocomplete="off" placeholder="Or enter an IP address" aria-label="TV IP address"
-                                       class="min-w-0 flex-1 rounded-lg bg-slate-900/60 border border-slate-700 px-2 py-1.5 text-sm font-mono text-slate-200 placeholder-slate-500 focus:outline-none focus:border-emerald-500">
-                                <button type="button" class="tv-btn px-3 shrink-0" style="min-height:2rem" data-tv-add-manual>Add</button>
-                            </div>
+                        <div class="grid grid-cols-4 gap-2">
+                            <button type="button" class="tv-btn" data-tv-key="BACK" title="Back">Back</button>
+                            <button type="button" class="tv-btn" data-tv-key="HOME" title="Home">Home</button>
+                            <button type="button" class="tv-btn" data-tv-key="MENU" title="Menu">Menu</button>
+                            <button type="button" class="tv-btn tv-btn-power" data-tv-key="POWER" title="Power (on / standby)"><i data-lucide="power"></i></button>
+                        </div>
+                        <div class="grid grid-cols-3 gap-2 max-w-[14rem] mx-auto">
+                            <span></span>
+                            <button type="button" class="tv-btn" data-tv-key="DPAD_UP" title="Up"><i data-lucide="chevron-up"></i></button>
+                            <span></span>
+                            <button type="button" class="tv-btn" data-tv-key="DPAD_LEFT" title="Left"><i data-lucide="chevron-left"></i></button>
+                            <button type="button" class="tv-btn tv-btn-ok" data-tv-key="DPAD_CENTER" title="Select">OK</button>
+                            <button type="button" class="tv-btn" data-tv-key="DPAD_RIGHT" title="Right"><i data-lucide="chevron-right"></i></button>
+                            <span></span>
+                            <button type="button" class="tv-btn" data-tv-key="DPAD_DOWN" title="Down"><i data-lucide="chevron-down"></i></button>
+                            <span></span>
+                        </div>
+                        <div class="grid grid-cols-3 gap-2">
+                            <button type="button" class="tv-btn" data-tv-key="VOLUME_DOWN" title="Volume down">Vol &minus;</button>
+                            <button type="button" class="tv-btn" data-tv-key="MUTE" title="Mute">Mute</button>
+                            <button type="button" class="tv-btn" data-tv-key="VOLUME_UP" title="Volume up">Vol +</button>
+                        </div>
+                        <div class="grid grid-cols-5 gap-2">
+                            <button type="button" class="tv-btn" data-tv-key="MEDIA_PREVIOUS" title="Previous"><i data-lucide="skip-back"></i></button>
+                            <button type="button" class="tv-btn" data-tv-key="MEDIA_REWIND" title="Rewind"><i data-lucide="rewind"></i></button>
+                            <button type="button" class="tv-btn" data-tv-key="MEDIA_PLAY_PAUSE" title="Play / pause"><i data-lucide="play"></i><i data-lucide="pause"></i></button>
+                            <button type="button" class="tv-btn" data-tv-key="MEDIA_FAST_FORWARD" title="Fast forward"><i data-lucide="fast-forward"></i></button>
+                            <button type="button" class="tv-btn" data-tv-key="MEDIA_NEXT" title="Next"><i data-lucide="skip-forward"></i></button>
+                        </div>
+                        <div class="grid grid-cols-1 gap-2">
+                            <button type="button" class="tv-btn" data-tv-key="CAPTIONS" title="Captions / subtitles key (works only if the TV app handles it)"><i data-lucide="captions"></i>&nbsp;Captions</button>
+                        </div>
+                        <div id="tv-apps" class="flex flex-wrap gap-2"></div>
+                        <div id="tv-msg" class="hidden text-[10px] font-mono"></div>
+                        <div id="tv-now" class="text-[10px] font-mono text-slate-500 truncate border-t border-slate-700/40 pt-1.5"></div>
+                    </div>
+                </div>
+
+                <!-- Open on TV Widget -->
+                <div class="widget-section widget-section-divided">
+                    <h3 class="text-xs font-semibold tracking-wide text-slate-500 uppercase mb-3 flex items-center gap-2">
+                        <i data-lucide="monitor-play" class="w-4 h-4 text-purple-400"></i> Open on TV
+                    </h3>
+                    <div class="space-y-2">
+                        <div id="cast-target" class="text-[10px] font-mono text-slate-500 truncate"></div>
+                        <input id="cast-search" type="search" placeholder="Search movies and shows..." autocomplete="off"
+                               class="w-full rounded-lg bg-slate-900/60 border border-slate-700 px-3 py-2 text-sm text-slate-200 placeholder-slate-500 focus:outline-none focus:border-emerald-500">
+                        <div id="cast-heading" class="text-[10px] font-mono uppercase tracking-wide text-slate-500 truncate min-h-[1.5rem] flex items-center">Latest additions</div>
+                        <div id="cast-msg" class="hidden text-[11px] font-mono break-words"></div>
+                        <div id="cast-list" class="space-y-2 max-h-[26rem] overflow-y-auto pr-1">
+                            <div class="text-xs text-slate-500 py-2">Loading...</div>
                         </div>
                     </div>
-                    <div class="grid grid-cols-4 gap-2">
-                        <button type="button" class="tv-btn" data-tv-key="BACK" title="Back">Back</button>
-                        <button type="button" class="tv-btn" data-tv-key="HOME" title="Home">Home</button>
-                        <button type="button" class="tv-btn" data-tv-key="MENU" title="Menu">Menu</button>
-                        <button type="button" class="tv-btn tv-btn-power" data-tv-key="POWER" title="Power (on / standby)"><i data-lucide="power"></i></button>
-                    </div>
-                    <div class="grid grid-cols-3 gap-2 max-w-[14rem] mx-auto">
-                        <span></span>
-                        <button type="button" class="tv-btn" data-tv-key="DPAD_UP" title="Up"><i data-lucide="chevron-up"></i></button>
-                        <span></span>
-                        <button type="button" class="tv-btn" data-tv-key="DPAD_LEFT" title="Left"><i data-lucide="chevron-left"></i></button>
-                        <button type="button" class="tv-btn tv-btn-ok" data-tv-key="DPAD_CENTER" title="Select">OK</button>
-                        <button type="button" class="tv-btn" data-tv-key="DPAD_RIGHT" title="Right"><i data-lucide="chevron-right"></i></button>
-                        <span></span>
-                        <button type="button" class="tv-btn" data-tv-key="DPAD_DOWN" title="Down"><i data-lucide="chevron-down"></i></button>
-                        <span></span>
-                    </div>
-                    <div class="grid grid-cols-3 gap-2">
-                        <button type="button" class="tv-btn" data-tv-key="VOLUME_DOWN" title="Volume down">Vol &minus;</button>
-                        <button type="button" class="tv-btn" data-tv-key="MUTE" title="Mute">Mute</button>
-                        <button type="button" class="tv-btn" data-tv-key="VOLUME_UP" title="Volume up">Vol +</button>
-                    </div>
-                    <div class="grid grid-cols-5 gap-2">
-                        <button type="button" class="tv-btn" data-tv-key="MEDIA_PREVIOUS" title="Previous"><i data-lucide="skip-back"></i></button>
-                        <button type="button" class="tv-btn" data-tv-key="MEDIA_REWIND" title="Rewind"><i data-lucide="rewind"></i></button>
-                        <button type="button" class="tv-btn" data-tv-key="MEDIA_PLAY_PAUSE" title="Play / pause"><i data-lucide="play"></i><i data-lucide="pause"></i></button>
-                        <button type="button" class="tv-btn" data-tv-key="MEDIA_FAST_FORWARD" title="Fast forward"><i data-lucide="fast-forward"></i></button>
-                        <button type="button" class="tv-btn" data-tv-key="MEDIA_NEXT" title="Next"><i data-lucide="skip-forward"></i></button>
-                    </div>
-                    <div class="grid grid-cols-1 gap-2">
-                        <button type="button" class="tv-btn" data-tv-key="CAPTIONS" title="Captions / subtitles key (works only if the TV app handles it)"><i data-lucide="captions"></i>&nbsp;Captions</button>
-                    </div>
-                    <div id="tv-apps" class="flex flex-wrap gap-2"></div>
-                    <div id="tv-msg" class="hidden text-[10px] font-mono"></div>
-                    <div id="tv-now" class="text-[10px] font-mono text-slate-500 truncate border-t border-slate-700/40 pt-1.5"></div>
                 </div>
             </div>
 
-            <!-- Open on TV Widget -->
-            <div class="widget-card">
-                <h2 class="text-sm font-semibold tracking-wide text-slate-400 uppercase mb-3 flex items-center gap-2">
-                    <i data-lucide="monitor-play" class="w-4 h-4 text-purple-400"></i> Open on TV
-                </h2>
-                <div class="space-y-2">
-                    <div id="cast-target" class="text-[10px] font-mono text-slate-500 truncate"></div>
-                    <input id="cast-search" type="search" placeholder="Search movies and shows..." autocomplete="off"
-                           class="w-full rounded-lg bg-slate-900/60 border border-slate-700 px-3 py-2 text-sm text-slate-200 placeholder-slate-500 focus:outline-none focus:border-emerald-500">
-                    <div id="cast-heading" class="text-[10px] font-mono uppercase tracking-wide text-slate-500 truncate min-h-[1.5rem] flex items-center">Latest additions</div>
-                    <div id="cast-msg" class="hidden text-[11px] font-mono break-words"></div>
-                    <div id="cast-list" class="space-y-2 max-h-[26rem] overflow-y-auto pr-1">
-                        <div class="text-xs text-slate-500 py-2">Loading...</div>
-                    </div>
-                </div>
-            </div>
             </div>
 
             <!-- Media column: finding and adding shows -->
             <div class="contents lg:flex lg:flex-col lg:gap-6">
-            <!-- Add Media (Sonarr shows / Radarr movies) Widget -->
             <div class="widget-card">
-                <div class="flex items-center justify-between gap-2 mb-3">
-                    <h2 data-link="sonarr,radarr" class="text-sm font-semibold tracking-wide text-slate-400 uppercase flex items-center gap-2">
-                        <i data-lucide="tv" class="w-4 h-4 text-sky-400"></i> Add Media
-                    </h2>
-                    <div class="flex rounded-md overflow-hidden border border-slate-700 text-[10px] font-mono shrink-0" role="group" aria-label="What to add">
-                        <button type="button" data-sn-app="sonarr" aria-pressed="true" class="px-2.5 py-1 cursor-pointer bg-emerald-600 text-white">Shows</button>
-                        <button type="button" data-sn-app="radarr" aria-pressed="false" class="px-2.5 py-1 cursor-pointer border-l border-slate-700 bg-slate-900/60 text-slate-400 hover:text-slate-200">Movies</button>
+                <h2 class="text-sm font-semibold tracking-wide text-slate-400 uppercase mb-3 flex items-center gap-2">
+                    <i data-lucide="library" class="w-4 h-4 text-sky-400"></i> Add &amp; Request
+                </h2>
+    <!-- Add Media (Sonarr shows / Radarr movies) Widget -->
+                <div class="widget-section">
+                    <div class="flex items-center justify-between gap-2 mb-3">
+                        <h3 data-link="sonarr,radarr" class="text-xs font-semibold tracking-wide text-slate-500 uppercase flex items-center gap-2">
+                            <i data-lucide="tv" class="w-4 h-4 text-sky-400"></i> Add Media
+                        </h3>
+                        <div class="flex rounded-md overflow-hidden border border-slate-700 text-[10px] font-mono shrink-0" role="group" aria-label="What to add">
+                            <button type="button" data-sn-app="sonarr" aria-pressed="true" class="px-2.5 py-1 cursor-pointer bg-emerald-600 text-white">Shows</button>
+                            <button type="button" data-sn-app="radarr" aria-pressed="false" class="px-2.5 py-1 cursor-pointer border-l border-slate-700 bg-slate-900/60 text-slate-400 hover:text-slate-200">Movies</button>
+                        </div>
+                    </div>
+                    <div class="space-y-2">
+                        <input id="sn-search" type="search" placeholder="Search for a show to add to Sonarr..." autocomplete="off"
+                               class="w-full rounded-lg bg-slate-900/60 border border-slate-700 px-3 py-2 text-sm text-slate-200 placeholder-slate-500 focus:outline-none focus:border-emerald-500">
+                        <div class="grid grid-cols-2 gap-2">
+                            <select id="sn-root" aria-label="Root folder" title="Where it is stored"
+                                    class="min-w-0 rounded-lg bg-slate-900/60 border border-slate-700 px-2 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-emerald-500"></select>
+                            <select id="sn-profile" aria-label="Quality profile" title="Quality profile"
+                                    class="min-w-0 rounded-lg bg-slate-900/60 border border-slate-700 px-2 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-emerald-500"></select>
+                            <select id="sn-monitor" aria-label="What to monitor" title="What to monitor"
+                                    class="min-w-0 rounded-lg bg-slate-900/60 border border-slate-700 px-2 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-emerald-500"></select>
+                            <label class="flex items-center gap-2 text-xs text-slate-300 px-1 cursor-pointer">
+                                <input id="sn-now" type="checkbox" checked class="accent-emerald-500"> Search right away
+                            </label>
+                        </div>
+                        <div id="sn-msg" class="hidden text-[11px] font-mono break-words"></div>
+                        <div id="sn-list" class="space-y-2 max-h-[26rem] overflow-y-auto pr-1">
+                            <div class="text-xs text-slate-500 py-2">Type a name to search</div>
+                        </div>
                     </div>
                 </div>
-                <div class="space-y-2">
-                    <input id="sn-search" type="search" placeholder="Search for a show to add to Sonarr..." autocomplete="off"
-                           class="w-full rounded-lg bg-slate-900/60 border border-slate-700 px-3 py-2 text-sm text-slate-200 placeholder-slate-500 focus:outline-none focus:border-emerald-500">
-                    <div class="grid grid-cols-2 gap-2">
-                        <select id="sn-root" aria-label="Root folder" title="Where it is stored"
-                                class="min-w-0 rounded-lg bg-slate-900/60 border border-slate-700 px-2 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-emerald-500"></select>
-                        <select id="sn-profile" aria-label="Quality profile" title="Quality profile"
-                                class="min-w-0 rounded-lg bg-slate-900/60 border border-slate-700 px-2 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-emerald-500"></select>
-                        <select id="sn-monitor" aria-label="What to monitor" title="What to monitor"
-                                class="min-w-0 rounded-lg bg-slate-900/60 border border-slate-700 px-2 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-emerald-500"></select>
-                        <label class="flex items-center gap-2 text-xs text-slate-300 px-1 cursor-pointer">
-                            <input id="sn-now" type="checkbox" checked class="accent-emerald-500"> Search right away
-                        </label>
+
+                <!-- Media Requests Widget: Seerr requests merged with titles added in Radarr / Sonarr -->
+                <div class="widget-section widget-section-divided">
+                    <h3 data-link="seerr" class="text-xs font-semibold tracking-wide text-slate-500 uppercase mb-3 flex items-center gap-2">
+                        <i data-lucide="inbox" class="w-4 h-4 text-sky-400"></i> Media Requests
+                    </h3>
+                    <div class="space-y-2">
+                        <div id="sr-summary" class="text-[11px] font-mono text-slate-400">Loading...</div>
+                        <div id="sr-filters" class="flex flex-wrap gap-1">
+                            <button type="button" class="tv-btn px-2 py-0.5 text-[10px]" data-sr-filter="all">All</button>
+                            <button type="button" class="tv-btn px-2 py-0.5 text-[10px]" data-sr-filter="seerr">Seerr</button>
+                            <button type="button" class="tv-btn px-2 py-0.5 text-[10px]" data-sr-filter="radarr">Radarr</button>
+                            <button type="button" class="tv-btn px-2 py-0.5 text-[10px]" data-sr-filter="sonarr">Sonarr</button>
+                        </div>
+                        <div id="sr-msg" class="hidden text-[11px] font-mono break-words"></div>
+                        <div id="sr-list" class="space-y-2 max-h-[26rem] overflow-y-auto pr-1"></div>
                     </div>
-                    <div id="sn-msg" class="hidden text-[11px] font-mono break-words"></div>
-                    <div id="sn-list" class="space-y-2 max-h-[26rem] overflow-y-auto pr-1">
-                        <div class="text-xs text-slate-500 py-2">Type a name to search</div>
+                </div>
+
+                <!-- Upcoming Episodes (Sonarr calendar) Widget -->
+                <div class="widget-section widget-section-divided">
+                    <h3 data-link="sonarr" class="text-xs font-semibold tracking-wide text-slate-500 uppercase mb-3 flex items-center gap-2">
+                        <i data-lucide="calendar-days" class="w-4 h-4 text-sky-400"></i> Upcoming Episodes
+                    </h3>
+                    <div class="space-y-2">
+                        <div id="cal-msg" class="hidden text-[11px] font-mono break-words text-rose-400"></div>
+                        <div id="cal-list" class="space-y-3 max-h-[26rem] overflow-y-auto pr-1">
+                            <div class="text-xs text-slate-500 py-2">Loading...</div>
+                        </div>
                     </div>
                 </div>
             </div>
 
-            <!-- Media Requests Widget: Seerr requests merged with titles added in Radarr / Sonarr -->
-            <div class="widget-card">
-                <h2 data-link="seerr" class="text-sm font-semibold tracking-wide text-slate-400 uppercase mb-3 flex items-center gap-2">
-                    <i data-lucide="inbox" class="w-4 h-4 text-sky-400"></i> Media Requests
-                </h2>
-                <div class="space-y-2">
-                    <div id="sr-summary" class="text-[11px] font-mono text-slate-400">Loading...</div>
-                    <div id="sr-filters" class="flex flex-wrap gap-1">
-                        <button type="button" class="tv-btn px-2 py-0.5 text-[10px]" data-sr-filter="all">All</button>
-                        <button type="button" class="tv-btn px-2 py-0.5 text-[10px]" data-sr-filter="seerr">Seerr</button>
-                        <button type="button" class="tv-btn px-2 py-0.5 text-[10px]" data-sr-filter="radarr">Radarr</button>
-                        <button type="button" class="tv-btn px-2 py-0.5 text-[10px]" data-sr-filter="sonarr">Sonarr</button>
-                    </div>
-                    <div id="sr-msg" class="hidden text-[11px] font-mono break-words"></div>
-                    <div id="sr-list" class="space-y-2 max-h-[26rem] overflow-y-auto pr-1"></div>
-                </div>
-            </div>
-
-            <!-- Upcoming Episodes (Sonarr calendar) Widget -->
-            <div class="widget-card">
-                <h2 data-link="sonarr" class="text-sm font-semibold tracking-wide text-slate-400 uppercase mb-3 flex items-center gap-2">
-                    <i data-lucide="calendar-days" class="w-4 h-4 text-sky-400"></i> Upcoming Episodes
-                </h2>
-                <div class="space-y-2">
-                    <div id="cal-msg" class="hidden text-[11px] font-mono break-words text-rose-400"></div>
-                    <div id="cal-list" class="space-y-3 max-h-[26rem] overflow-y-auto pr-1">
-                        <div class="text-xs text-slate-500 py-2">Loading...</div>
-                    </div>
-                </div>
-            </div>
             </div>
 
             <!-- Media column: downloads -->
             <div class="contents lg:flex lg:flex-col lg:gap-6">
-            <!-- BitTorrent Engine Widget -->
             <div class="widget-card">
-                <h2 data-link="qbittorrent" class="text-sm font-semibold tracking-wide text-slate-400 uppercase mb-4 flex items-center gap-2">
-                    <i data-lucide="download-cloud" class="w-4 h-4 text-cyan-400"></i> BitTorrent Engine
+                <h2 class="text-sm font-semibold tracking-wide text-slate-400 uppercase mb-3 flex items-center gap-2">
+                    <i data-lucide="download-cloud" class="w-4 h-4 text-cyan-400"></i> Downloads
                 </h2>
-                <div class="space-y-4 font-mono text-xs">
-                    <div>
-                        <div class="flex justify-between items-center mb-1.5">
-                            <span class="font-sans font-bold text-slate-300 text-[11px] flex items-center gap-1">
-                                <span class="w-1.5 h-1.5 rounded-full bg-slate-500" id="qb-dot"></span> qBittorrent Client
-                            </span>
-                            <span id="qb-status-badge" class="text-[10px] px-1.5 py-0.5 rounded font-sans font-bold uppercase bg-slate-700 text-slate-400">Off</span>
-                        </div>
-                        <div class="grid grid-cols-1 gap-y-1 text-[11px] text-slate-400">
-                            <div>Active Torrents: <span id="qb-active" class="text-slate-200">0</span></div>
-                            <div class="flex justify-between mt-0.5">
-                                <span class="text-cyan-400 flex items-center gap-0.5"><i data-lucide="arrow-down" class="w-3 h-3"></i> <span id="qb-dl">0 B/s</span></span>
-                                <span class="text-indigo-400 flex items-center gap-0.5"><i data-lucide="arrow-up" class="w-3 h-3"></i> <span id="qb-ul">0 B/s</span></span>
+    <!-- BitTorrent Engine Widget -->
+                <div class="widget-section">
+                    <h3 data-link="qbittorrent" class="text-xs font-semibold tracking-wide text-slate-500 uppercase mb-4 flex items-center gap-2">
+                        <i data-lucide="download-cloud" class="w-4 h-4 text-cyan-400"></i> BitTorrent Engine
+                    </h3>
+                    <div class="space-y-4 font-mono text-xs">
+                        <div>
+                            <div class="flex justify-between items-center mb-1.5">
+                                <span class="font-sans font-bold text-slate-300 text-[11px] flex items-center gap-1">
+                                    <span class="w-1.5 h-1.5 rounded-full bg-slate-500" id="qb-dot"></span> qBittorrent Client
+                                </span>
+                                <span id="qb-status-badge" class="text-[10px] px-1.5 py-0.5 rounded font-sans font-bold uppercase bg-slate-700 text-slate-400">Off</span>
+                            </div>
+                            <div class="grid grid-cols-1 gap-y-1 text-[11px] text-slate-400">
+                                <div>Active Torrents: <span id="qb-active" class="text-slate-200">0</span></div>
+                                <div class="flex justify-between mt-0.5">
+                                    <span class="text-cyan-400 flex items-center gap-0.5"><i data-lucide="arrow-down" class="w-3 h-3"></i> <span id="qb-dl">0 B/s</span></span>
+                                    <span class="text-indigo-400 flex items-center gap-0.5"><i data-lucide="arrow-up" class="w-3 h-3"></i> <span id="qb-ul">0 B/s</span></span>
+                                </div>
                             </div>
                         </div>
                     </div>
                 </div>
-            </div>
 
-            <!-- Download Queue (Sonarr + Radarr) Widget -->
-            <div class="widget-card">
-                <h2 data-link="sonarr,radarr,qbittorrent" class="text-sm font-semibold tracking-wide text-slate-400 uppercase mb-3 flex items-center gap-2">
-                    <i data-lucide="download" class="w-4 h-4 text-sky-400"></i> Download Queue
-                </h2>
-                <div class="space-y-2">
-                    <div class="flex items-center justify-between gap-2">
-                        <div id="sq-summary" class="text-[11px] font-mono text-slate-400 truncate">Loading...</div>
-                        <span id="sq-vpn" class="text-[10px] px-1.5 py-0.5 rounded font-sans font-bold uppercase bg-slate-700 text-slate-400 shrink-0" title="Windscribe tunnel">VPN</span>
+                <!-- Download Queue (Sonarr + Radarr) Widget -->
+                <div class="widget-section widget-section-divided">
+                    <h3 data-link="sonarr,radarr,qbittorrent" class="text-xs font-semibold tracking-wide text-slate-500 uppercase mb-3 flex items-center gap-2">
+                        <i data-lucide="download" class="w-4 h-4 text-sky-400"></i> Download Queue
+                    </h3>
+                    <div class="space-y-2">
+                        <div class="flex items-center justify-between gap-2">
+                            <div id="sq-summary" class="text-[11px] font-mono text-slate-400 truncate">Loading...</div>
+                            <span id="sq-vpn" class="text-[10px] px-1.5 py-0.5 rounded font-sans font-bold uppercase bg-slate-700 text-slate-400 shrink-0" title="Windscribe tunnel">VPN</span>
+                        </div>
+                        <div id="sq-msg" class="hidden text-[11px] font-mono break-words"></div>
+                        <div id="sq-list" class="space-y-2 max-h-[26rem] overflow-y-auto pr-1"></div>
                     </div>
-                    <div id="sq-msg" class="hidden text-[11px] font-mono break-words"></div>
-                    <div id="sq-list" class="space-y-2 max-h-[26rem] overflow-y-auto pr-1"></div>
                 </div>
             </div>
 
@@ -1540,11 +1560,10 @@
 
         // Mobile stacking order (desktop keeps its three-column layout). Lower = higher on the page.
         const MOBILE_ORDER = [
-            'active-streams', 'tv-remote', 'open-on-tv', 'add-media', 'media-requests',
-            'bittorrent-engine', 'download-queue', 'upcoming-episodes', 'media-integrity'
+            'watch', 'add-request', 'downloads', 'media-integrity'
         ];
         // On a phone these start open the first time; everything else starts minimized.
-        const MOBILE_DEFAULT_OPEN = new Set(['active-streams', 'tv-remote']);
+        const MOBILE_DEFAULT_OPEN = new Set(['watch']);
 
         const CHEVRON_SVG = '<svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="m6 9 6 6 6-6"/></svg>';
 
@@ -1660,7 +1679,7 @@
                 serviceLinks = await res.json();
             } catch (e) { return; }
             if (typeof updateServicesList === 'function' && document.getElementById('primary-services-box')) updateServicesList();
-            document.querySelectorAll('h2[data-link]').forEach(h => {
+            document.querySelectorAll('h2[data-link], h3[data-link]').forEach(h => {
                 h.querySelectorAll('.service-links').forEach(n => n.remove());
                 const keys = h.dataset.link.split(',').filter(k => serviceLinks[k]);
                 if (!keys.length) return;
