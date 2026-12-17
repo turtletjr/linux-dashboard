@@ -142,8 +142,7 @@ sudo visudo -c                     # validates syntax — fix anything it flags
 # 6. Install the Windscribe location switcher (skip if you don't use Windscribe)
 sudo install -m 755 -o root -g root windscribe-switch /usr/local/bin/windscribe-switch
 sudo install -m 755 -o root -g root tools/windscribe_fetch.py /usr/local/bin/windscribe-fetch
-                                    # ("Update locations" button; see the script's
-                                    # header to generate more location files)
+                                    # (Windscribe location tool — see Components)
                                     # then drop Windscribe .conf files into
                                     # /etc/wireguard/locations/ (chmod 600)
 
@@ -287,7 +286,8 @@ sudo journalctl -u dashboard -n 200 | grep -i "Config Warning"   # should be emp
 | Pi-hole Updates | `pihole -v` (parsed) + `pihole -up` | |
 | Active Streams (Jellyfin) | Jellyfin `/Sessions` API | Play/pause, stop, toggle English subtitles. Poster art is proxied through the dashboard (`/api/jellyfin/poster/<id>`, using `JELLYFIN_URL`), so your browser only needs to reach the dashboard, not Jellyfin directly. |
 | Tunnel Routing Topology | `wg show <tunnel> dump`, `tailscale status --json` | |
-| Windscribe Location Switcher | `windscribe-switch` — a bash script included in this repo, installed to `/usr/local/bin/windscribe-switch` | Switches between pre-configured Windscribe WireGuard locations, with handshake verification and automatic revert if the new location fails to connect. This app only shells out to it — to add a location, drop the `.conf` file you download from Windscribe into `/etc/wireguard/locations/` — no reformatting. The name shown in the dropdown comes from the filename (`Windscribe-Boston-Harvard-WG.conf` → `Boston-Harvard`). Legacy `<name>.env` files still work. See the script's own header comment for details. |
+| Windscribe Location Switcher | `windscribe-switch` — a bash script included in this repo, installed to `/usr/local/bin/windscribe-switch` | Switches between pre-configured Windscribe WireGuard locations, with handshake verification and automatic revert if the new location fails to connect. This app only shells out to it — to add a location, drop the `.conf` file you download from Windscribe into `/etc/wireguard/locations/` — no reformatting. The name shown in the dropdown comes from the filename (`Windscribe-Boston-Harvard-WG.conf` → `Boston-Harvard`). Legacy `<name>.env` files still work. See the script's own header comment for details. It waits up to 15 s for the handshake (the first connection to a server your key hasn't used before can be slow). |
+| Windscribe Location Tool | `tools/windscribe_fetch.py` — a Python script (standard library only) included in this repo, installed to `/usr/local/bin/windscribe-fetch` | Makes and refreshes the `.conf` files in `/etc/wireguard/locations/`, so you don't have to download one per location. **Add locations:** download one WireGuard config from Windscribe's generator, then `sudo windscribe-fetch --source <that.conf> --list` shows every location, and `sudo windscribe-fetch --source <that.conf> toronto london` writes one file per match (`--all` writes every location; existing files are kept unless you add `--force`). Your private key, address and preshared key are copied from the source config; each location's server key and hostname come from Windscribe's public server list, so no login or cookie is needed. **Refresh:** `sudo windscribe-fetch --refresh` updates the server key and endpoint in the files you already have (a `.bak` is kept for each file it changes; files not in the list are left alone). The **Update locations** link in the Windscribe widget runs `--refresh` (admin only, `POST /api/windscribe/refresh`) and needs its own sudoers line — see `systemd/dashboard-sudoers.example`. |
 | Media Integrity | `check_media_headers.sh` (in this repo) via `POST /api/media/check`, `POST /api/media/cancel`, `GET /api/media/status` | Read-only scan for blank, truncated or corrupt video files. Three modes: *header* (first bytes only, fast), *probe* (`ffprobe` reads every packet — reads the whole drive) and *full* (`ffmpeg` decodes everything — very slow on a Pi). Runs as one background job at a time, at low CPU/disk priority, with a progress bar and a Cancel button. Results come from the script's report file and survive a dashboard restart; **Re-check listed** re-tests only the files from the last report. Refuses to run when the library isn't mounted, so an unmounted drive can't produce a false "clean". It never modifies, moves or deletes media. |
 | BitTorrent Engine | qBittorrent WebUI API (`/api/v2/...`) | Session-cookie auth, cached and re-authenticated on expiry |
 | Add Media | Sonarr API (`GET /api/sonarr/lookup`, `/options`, `/poster`, `POST /api/sonarr/add`) and Radarr API (`GET /api/radarr/lookup`, `/options`, `/poster`, `POST /api/radarr/add`) | A **Shows / Movies** switch at the top. Search by name (or `tvdb:<id>` / `imdb:<id>` for shows, `tmdb:<id>` / `imdb:<id>` for movies) and press **Add**. The root folder and quality profile are the app's own (each app's choices, the monitor option and *Search right away* are remembered in the browser). The dashboard looks the title up again by id on the server and sends the app its own lookup object with your choices filled in, and it refuses a root folder or quality profile the app doesn't list. Titles already in the library show *In Sonarr* / *In Radarr* instead of a button. Movies are added with minimum availability *Released*, so nothing in cinemas gets grabbed as a cam copy. Posters come through the dashboard, so the browser needs no route to either app and the API keys never leave the server. Tested against the Sonarr v4 API; for v3 it also sends the language profile Sonarr v3 requires. |
@@ -453,9 +453,17 @@ and the sudoers entry for it is in place (`sudo -l` as the dashboard's user
 should list it). Test the script directly first —
 `sudo windscribe-switch list` — before assuming it's a dashboard issue.
 
+**"Update locations" fails, or `windscribe-fetch` can't get the server list**
+Run `sudo windscribe-fetch --refresh` directly to see the real message. It
+needs `/usr/local/bin/windscribe-fetch` installed and the sudoers line
+`<user> ALL=(root) NOPASSWD: /usr/local/bin/windscribe-fetch --refresh` (the
+button runs exactly that command). The server list comes from Windscribe's
+public `assets.windscribe.com`; if the format ever changes the script says so
+rather than writing files.
+
 **Switching Windscribe location times out or reports "unknown state"**
-The script's own handshake wait plus a possible auto-revert can take close
-to 30 seconds in the worst case. If it's consistently timing out, check
+The script's own handshake wait (up to 15 s) plus a possible auto-revert can
+take close to 60 seconds in the worst case. If it's consistently timing out, check
 `sudo windscribe-switch status` directly on the server — the tunnel may be
 stuck mid-transition and need a manual `sudo windscribe-switch down`.
 
