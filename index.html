@@ -809,6 +809,7 @@
         }
 
         let windscribeLocationsLoaded = false;
+        let windscribeNoP2p = new Set();   // locations Windscribe flags as blocking P2P
 
         async function loadWindscribeLocations() {
             const select = document.getElementById('wg-location-select');
@@ -819,7 +820,8 @@
                     select.innerHTML = `<option value="">No locations configured</option>`;
                     return;
                 }
-                const noP2p = new Set(data.no_p2p || []);
+                windscribeNoP2p = new Set(data.no_p2p || []);
+                const noP2p = windscribeNoP2p;
                 select.innerHTML = data.locations.map(loc => `<option value="${loc}">${loc}${noP2p.has(loc) ? ' (no P2P)' : ''}</option>`).join('');
                 windscribeLocationsLoaded = true;
             } catch (e) {
@@ -861,7 +863,16 @@
             const location = select.value;
 
             if (!location) return;
-            if (!confirm(`Switch Windscribe to "${location}"? This briefly drops the tunnel while it reconnects, and auto-reverts if the new location doesn't get a handshake.`)) return;
+            // Warn if torrents are running and this location blocks P2P.
+            let p2pWarning = '';
+            if (windscribeNoP2p.has(location)) {
+                try {
+                    const m = await (await fetch('/api/dashboard/metrics')).json();
+                    const n = (m.qbittorrent || {}).active_torrents || 0;
+                    if (n > 0) p2pWarning = `\n\nWarning: "${location}" doesn't allow P2P, and qBittorrent has ${n} active torrent${n !== 1 ? 's' : ''}.`;
+                } catch (e) { /* no warning if the check fails */ }
+            }
+            if (!confirm(`Switch Windscribe to "${location}"? This briefly drops the tunnel while it reconnects, and auto-reverts if the new location doesn't get a handshake.${p2pWarning}`)) return;
 
             select.disabled = true;
             btn.disabled = true;
