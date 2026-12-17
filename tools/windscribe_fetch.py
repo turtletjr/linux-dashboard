@@ -70,7 +70,7 @@ def load_list(from_file):
 
 
 def locations(data):
-    """Return {name: (region, public_key, host, host_is_wg_endpoint)}."""
+    """Return {name: (region, public_key, host, host_is_wg_endpoint, no_p2p)}."""
     found = {}
     for region in data.get("data", []):
         for group in region.get("groups") or []:
@@ -85,7 +85,10 @@ def locations(data):
             unique, n = name, 2
             while unique in found:
                 unique, n = f"{name}-{n}", n + 1
-            found[unique] = (str(region.get("name", "?")), key, host, bool(group.get("wg_endpoint")))
+            # The list flags P2P per region ("p2p": 0 = blocked); honour a per-group flag too.
+            no_p2p = region.get("p2p") == 0 or group.get("p2p") == 0
+            found[unique] = (str(region.get("name", "?")), key, host,
+                             bool(group.get("wg_endpoint")), no_p2p)
     return found
 
 
@@ -102,15 +105,30 @@ def set_value(text, key, value):
     )
 
 
+NO_P2P_FILE = "no-p2p.txt"
+
+
+def save_no_p2p(out, flags):
+    """Keep out/no-p2p.txt (one location name per line) up to date for the
+    names in `flags` ({name: blocked}). windscribe-switch reads it."""
+    path = out / NO_P2P_FILE
+    names = set(path.read_text().split()) if path.exists() else set()
+    new = (names - set(flags)) | {n for n, blocked in flags.items() if blocked}
+    if new != names and (new or path.exists()):
+        path.write_text("".join(f"{n}\n" for n in sorted(new)))
+
+
 def refresh(out, found):
     by_name = {name.lower(): v for name, v in found.items()}
     updated, unchanged, unmatched = [], 0, []
+    flags = {}
     for path in sorted(out.glob("*.conf")):
         name = location_name(path)
         if name.lower() not in by_name:
             unmatched.append(name)
             continue
-        _, key, host, is_endpoint = by_name[name.lower()]
+        _, key, host, is_endpoint, no_p2p = by_name[name.lower()]
+        flags[name] = no_p2p
         old = path.read_bytes().decode("utf-8-sig")
         new = set_value(old, "PublicKey", key)
         port = re.search(r"(?im)^[ \t]*Endpoint[ \t]*=.*:(\d+)[ \t]*\r?$", old)
@@ -125,6 +143,7 @@ def refresh(out, found):
         tmp.write_bytes(new.encode())
         os.replace(tmp, path)
         updated.append(name)
+    save_no_p2p(out, flags)
     for name in updated:
         print(f"Updated: {name}")
     for name in unmatched:
@@ -170,8 +189,8 @@ def main():
     if not picked:
         sys.exit("Nothing matched. Try --list with no filters.")
     if args.list:
-        for name, (region, _, host, _) in picked.items():
-            print(f"{name:35} {region:20} {host}")
+        for name, (region, _, host, _, no_p2p) in picked.items():
+            print(f"{name:35} {region:20} {host}" + ("   no P2P" if no_p2p else ""))
         return
     if not args.filters and not args.all:
         sys.exit(f"Name some locations, or use --all to write all {len(found)}.")
@@ -180,7 +199,9 @@ def main():
     wrote = skipped = 0
     try:
         out.mkdir(parents=True, exist_ok=True)
-        for name, (_, key, host, _) in picked.items():
+        flags = {}
+        for name, (_, key, host, _, no_p2p) in picked.items():
+            flags[name] = no_p2p
             path = out / f"Windscribe-{name}-WG.conf"
             if path.exists() and not args.force:
                 skipped += 1
@@ -192,6 +213,7 @@ def main():
             )
             path.chmod(0o600)
             wrote += 1
+        save_no_p2p(out, flags)
     except PermissionError:
         sys.exit(f"No permission to write to {out}. Run with sudo.")
     print(f"Wrote {wrote} file(s) to {out}; skipped {skipped} that already existed.")

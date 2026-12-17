@@ -112,7 +112,15 @@ list_locations() {
         echo "  (none found — add Windscribe .conf files or <name>.env files to $LOC_DIR)"
         return
     fi
-    printf '%s\n' "$names" | sort -u | sed 's/^/  /'
+    # Locations listed in no-p2p.txt (written by windscribe-fetch) get a marker.
+    local flagged="${LOC_DIR}/no-p2p.txt"
+    printf '%s\n' "$names" | sort -u | while IFS= read -r n; do
+        if [ -f "$flagged" ] && grep -Fxq -- "$n" "$flagged"; then
+            echo "  $n [no-p2p]"
+        else
+            echo "  $n"
+        fi
+    done
 }
 
 trim() {

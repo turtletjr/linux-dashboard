@@ -819,7 +819,8 @@
                     select.innerHTML = `<option value="">No locations configured</option>`;
                     return;
                 }
-                select.innerHTML = data.locations.map(loc => `<option value="${loc}">${loc}</option>`).join('');
+                const noP2p = new Set(data.no_p2p || []);
+                select.innerHTML = data.locations.map(loc => `<option value="${loc}">${loc}${noP2p.has(loc) ? ' (no P2P)' : ''}</option>`).join('');
                 windscribeLocationsLoaded = true;
             } catch (e) {
                 select.innerHTML = `<option value="">Failed to load</option>`;

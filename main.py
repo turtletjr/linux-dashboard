@@ -2391,12 +2391,16 @@ async def get_windscribe_locations():
         raise HTTPException(status_code=500, detail=str(e)) from None
 
     locations = []
+    no_p2p = []
     for line in output.splitlines():
         line = line.strip()
         if not line or line.startswith("("):
             continue
+        if line.endswith(" [no-p2p]"):      # marker added by windscribe-switch list
+            line = line[:-len(" [no-p2p]")]
+            no_p2p.append(line)
         locations.append(line)
-    return {"locations": locations}
+    return {"locations": locations, "no_p2p": no_p2p}
 
 @app.get("/api/windscribe/status")
 async def get_windscribe_status():
