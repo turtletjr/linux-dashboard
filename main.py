@@ -2453,9 +2453,9 @@ async def switch_windscribe_location(payload: WindscribeSwitchRequest):
 
     # Generous timeout: teardown + up + 4s handshake wait, and on failure the
     # script auto-reverts, which repeats most of that (teardown + up + another
-    # 4s wait) before giving up. 30s covers that worst case with headroom.
+    # wait) before giving up. Each handshake wait is up to 15s, so allow 60s.
     try:
-        returncode, output = await run_windscribe_switch("up", payload.location, timeout=30.0)
+        returncode, output = await run_windscribe_switch("up", payload.location, timeout=60.0)
     except asyncio.TimeoutError:
         raise HTTPException(
             status_code=504,
