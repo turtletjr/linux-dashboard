@@ -557,6 +557,8 @@ SERVICES_TO_MONITOR = [
 # does not reimplement any of that logic.
 WINDSCRIBE_SWITCH_BIN = "/usr/local/bin/windscribe-switch"
 WINDSCRIBE_LOCATION_RE = re.compile(r'^[A-Za-z0-9_-]+$')
+# tools/windscribe_fetch.py from this repo, installed root-owned (see README).
+WINDSCRIBE_FETCH_BIN = "/usr/local/bin/windscribe-fetch"
 
 # --- Package manager ---
 APT_LOG_LINES = 30
@@ -2415,6 +2417,30 @@ async def get_windscribe_status():
         elif line.startswith("Interface state:"):
             interface_up = line.split(":", 1)[1].strip() == "up"
     return {"active_location": active_location, "interface_up": interface_up}
+
+@app.post("/api/windscribe/refresh")
+async def refresh_windscribe_locations():
+    """Updates server keys/endpoints in the existing location files. The
+    arguments are fixed: sudoers allows exactly this command line."""
+    try:
+        proc = await asyncio.create_subprocess_exec(
+            "sudo", "-n", WINDSCRIBE_FETCH_BIN, "--refresh",
+            stdout=asyncio.subprocess.PIPE,
+            stderr=asyncio.subprocess.STDOUT
+        )
+        try:
+            stdout, _ = await asyncio.wait_for(proc.communicate(), timeout=60.0)
+        except asyncio.TimeoutError:
+            proc.kill()
+            raise HTTPException(status_code=504, detail="Location update timed out") from None
+    except OSError as e:
+        raise HTTPException(status_code=500, detail=str(e)) from None
+
+    lines = stdout.decode(errors="replace").strip().splitlines()
+    last = lines[-1] if lines else "No output from windscribe-fetch"
+    if proc.returncode != 0:
+        raise HTTPException(status_code=502, detail=last)
+    return {"summary": last.removeprefix("Summary: "), "output": "\n".join(lines)}
 
 @app.post("/api/windscribe/switch")
 async def switch_windscribe_location(payload: WindscribeSwitchRequest):

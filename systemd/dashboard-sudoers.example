@@ -31,3 +31,4 @@
 <YOUR_USERNAME> ALL=(root) NOPASSWD: /usr/bin/mount
 <YOUR_USERNAME> ALL=(root) NOPASSWD: /usr/local/bin/pihole, /usr/bin/pihole
 <YOUR_USERNAME> ALL=(root) NOPASSWD: /usr/local/bin/windscribe-switch
+<YOUR_USERNAME> ALL=(root) NOPASSWD: /usr/local/bin/windscribe-fetch --refresh
