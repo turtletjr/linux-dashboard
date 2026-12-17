@@ -2391,12 +2391,16 @@ async def get_windscribe_locations():
         raise HTTPException(status_code=500, detail=str(e)) from None
 
     locations = []
+    no_p2p = []
     for line in output.splitlines():
         line = line.strip()
         if not line or line.startswith("("):
             continue
+        if line.endswith(" [no-p2p]"):      # marker added by windscribe-switch list
+            line = line[:-len(" [no-p2p]")]
+            no_p2p.append(line)
         locations.append(line)
-    return {"locations": locations}
+    return {"locations": locations, "no_p2p": no_p2p}
 
 @app.get("/api/windscribe/status")
 async def get_windscribe_status():
@@ -2441,6 +2445,64 @@ async def refresh_windscribe_locations():
     if proc.returncode != 0:
         raise HTTPException(status_code=502, detail=last)
     return {"summary": last.removeprefix("Summary: "), "output": "\n".join(lines)}
+
+WINDSCRIBE_SEARCH_RE = re.compile(r'^[A-Za-z0-9][A-Za-z0-9 _-]{0,59}$')
+
+class WindscribeAddRequest(BaseModel):
+    names: List[str]
+
+async def run_windscribe_fetch(*args: str, timeout: float = 60.0):
+    """Runs windscribe-fetch under sudo -n; returns (returncode, stdout, stderr).
+    Only the fixed forms in the sudoers file work: --refresh, --search *, --add *."""
+    proc = await asyncio.create_subprocess_exec(
+        "sudo", "-n", WINDSCRIBE_FETCH_BIN, *args,
+        stdout=asyncio.subprocess.PIPE, stderr=asyncio.subprocess.PIPE
+    )
+    try:
+        out, err = await asyncio.wait_for(proc.communicate(), timeout=timeout)
+    except asyncio.TimeoutError:
+        proc.kill()
+        raise HTTPException(status_code=504, detail="windscribe-fetch timed out") from None
+    return proc.returncode, out.decode(errors="replace"), err.decode(errors="replace")
+
+def _last_line(text: str, default: str) -> str:
+    lines = text.strip().splitlines()
+    return lines[-1] if lines else default
+
+@app.get("/api/windscribe/search")
+async def search_windscribe_locations(q: str = ""):
+    """Search Windscribe's public server list (read-only; marks locations you already have)."""
+    q = q.strip()
+    # No leading '-' on any word: the sudoers rule is a wildcard, so keep options out.
+    if not WINDSCRIBE_SEARCH_RE.match(q) or any(w.startswith("-") for w in q.split()):
+        raise HTTPException(status_code=400, detail="Search for 1-60 letters, digits, spaces or dashes")
+    try:
+        code, out, err = await run_windscribe_fetch("--search", *q.split(), timeout=30.0)
+    except OSError as e:
+        raise HTTPException(status_code=500, detail=str(e)) from None
+    if code != 0:
+        raise HTTPException(status_code=502, detail=_last_line(err or out, "Search failed"))
+    try:
+        return json.loads(out)
+    except ValueError:
+        raise HTTPException(status_code=502, detail="Unexpected answer from windscribe-fetch") from None
+
+@app.post("/api/windscribe/add")
+async def add_windscribe_locations(payload: WindscribeAddRequest):
+    names = payload.names
+    if not names or len(names) > 20 or not all(WINDSCRIBE_LOCATION_RE.match(n) for n in names) \
+            or any(n.startswith("-") for n in names):
+        raise HTTPException(status_code=400, detail="Invalid location names")
+    try:
+        code, out, err = await run_windscribe_fetch("--add", *names)
+    except OSError as e:
+        raise HTTPException(status_code=500, detail=str(e)) from None
+    if code != 0:
+        raise HTTPException(status_code=502, detail=_last_line(err or out, "Add failed"))
+    try:
+        return json.loads(out)
+    except ValueError:
+        raise HTTPException(status_code=502, detail="Unexpected answer from windscribe-fetch") from None
 
 @app.post("/api/windscribe/switch")
 async def switch_windscribe_location(payload: WindscribeSwitchRequest):
