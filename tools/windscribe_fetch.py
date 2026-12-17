@@ -28,6 +28,18 @@ from pathlib import Path
 LIST_URL = "https://assets.windscribe.com/serverlist/mob-v2/1/{}"
 HOST_RE = re.compile(r"^[A-Za-z0-9.-]+$")
 
+# Windscribe's server list has no per-city P2P flag, so these come from
+# https://windscribe.com/knowledge-base/articles/does-windscribe-allow-peer-to-peer-p2p-traffic
+# (page dated 2025-10-23). Edit them if Windscribe changes that page.
+NO_P2P_COUNTRIES = {
+    "cyprus", "lithuania", "albania", "bosnia", "india", "russia", "south africa",
+    "indonesia", "philippines", "south korea", "thailand",
+}
+NO_P2P_CITIES = {  # "<city>-<nick>" as this script names locations
+    "bend-oregon-trail", "santa-clara-inside", "charlotte-earnhardt", "boston-mit",
+    "tampa-cuban-sandwich", "philadelphia-fresh-prince", "philadelphia-sunny",
+}
+
 
 def clean(text):
     """ASCII letters, digits and dashes only, so it is safe in a filename."""
@@ -85,8 +97,14 @@ def locations(data):
             unique, n = name, 2
             while unique in found:
                 unique, n = f"{name}-{n}", n + 1
-            # The list flags P2P per region ("p2p": 0 = blocked); honour a per-group flag too.
-            no_p2p = region.get("p2p") == 0 or group.get("p2p") == 0
+            # P2P: the list's own region flag ("p2p": 0 = blocked) or a per-group one if
+            # it ever appears, plus Windscribe's published no-P2P countries and cities.
+            no_p2p = (
+                region.get("p2p") == 0
+                or group.get("p2p") == 0
+                or str(region.get("name", "")).strip().lower() in NO_P2P_COUNTRIES
+                or name.lower() in NO_P2P_CITIES
+            )
             found[unique] = (str(region.get("name", "?")), key, host,
                              bool(group.get("wg_endpoint")), no_p2p)
     return found
