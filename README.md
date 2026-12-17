@@ -141,6 +141,9 @@ sudo visudo -c                     # validates syntax — fix anything it flags
 
 # 6. Install the Windscribe location switcher (skip if you don't use Windscribe)
 sudo install -m 755 -o root -g root windscribe-switch /usr/local/bin/windscribe-switch
+sudo install -m 755 -o root -g root tools/windscribe_fetch.py /usr/local/bin/windscribe-fetch
+                                    # ("Update locations" button; see the script's
+                                    # header to generate more location files)
                                     # then drop Windscribe .conf files into
                                     # /etc/wireguard/locations/ (chmod 600)
 

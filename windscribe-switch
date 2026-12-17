@@ -41,7 +41,8 @@ TEMPLATE="${WG_DIR}/windscribe.template.conf"
 CONF="${WG_DIR}/windscribe.conf"
 IFACE="windscribe"
 STATE_FILE="${WG_DIR}/.windscribe-active-location"
-HANDSHAKE_WAIT=4   # seconds to wait before checking for a real handshake
+HANDSHAKE_WAIT=15  # max seconds to wait for a handshake (the first connection to a
+                   # server your key hasn't used before can take several seconds)
 NAME_RE='^[A-Za-z0-9_-]+$'
 
 # Only these get substituted — anything else with a literal $ in the
@@ -252,8 +253,13 @@ cmd_up() {
     echo "Bringing up $IFACE ($name)..."
     wg-quick up "$IFACE"
 
-    echo "Waiting ${HANDSHAKE_WAIT}s to verify handshake..."
-    sleep "$HANDSHAKE_WAIT"
+    echo "Waiting up to ${HANDSHAKE_WAIT}s to verify handshake..."
+    local waited=0
+    while [ "$waited" -lt "$HANDSHAKE_WAIT" ]; do
+        sleep 1
+        waited=$((waited + 1))
+        check_handshake >/dev/null && break
+    done
 
     local hs
     hs=$(check_handshake) || {
