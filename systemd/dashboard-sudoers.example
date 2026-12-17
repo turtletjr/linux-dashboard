@@ -32,3 +32,7 @@
 <YOUR_USERNAME> ALL=(root) NOPASSWD: /usr/local/bin/pihole, /usr/bin/pihole
 <YOUR_USERNAME> ALL=(root) NOPASSWD: /usr/local/bin/windscribe-switch
 <YOUR_USERNAME> ALL=(root) NOPASSWD: /usr/local/bin/windscribe-fetch --refresh
+# The "search new locations" panel: sudoers can only allow these with a wildcard, so
+# windscribe-fetch refuses any argument starting with '-' in these two modes.
+<YOUR_USERNAME> ALL=(root) NOPASSWD: /usr/local/bin/windscribe-fetch --search *
+<YOUR_USERNAME> ALL=(root) NOPASSWD: /usr/local/bin/windscribe-fetch --add *

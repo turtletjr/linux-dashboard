@@ -8,6 +8,11 @@ Windscribe's public server list. No login, password or cookie needed.
   ./windscribe_fetch.py --source Windscribe-X-WG.conf --list
   sudo ./windscribe_fetch.py --source Windscribe-X-WG.conf boston "us east"
 
+--search / --add are what the dashboard's "Update locations" panel runs:
+  sudo ./windscribe_fetch.py --search toronto      (prints JSON)
+  sudo ./windscribe_fetch.py --add Toronto-The-6   (needs one saved .conf for your keys)
+They take plain words/names only, never other flags.
+
 --refresh needs no source: it updates the server key and endpoint in the
 .conf files you already have, keeping a .bak of each one it changes. The
 dashboard's "Update locations" button runs it (installed as
@@ -169,7 +174,91 @@ def refresh(out, found):
     print(f"Summary: {len(updated)} updated, {unchanged} unchanged, {len(unmatched)} not matched")
 
 
+DEFAULT_OUT = "/etc/wireguard/locations"
+NAME_ARG_RE = re.compile(r"^[A-Za-z0-9_-]+$")
+MAX_RESULTS = 40
+MAX_ADD = 20
+
+
+def write_conf(path, src, key, host):
+    path.write_text(
+        f"[Interface]\nPrivateKey = {src['PrivateKey']}\nAddress = {src['Address']}\n\n"
+        f"[Peer]\nPublicKey = {key}\nPresharedKey = {src['PresharedKey']}\n"
+        f"Endpoint = {host}:{src['port']}\n"
+    )
+    path.chmod(0o600)
+
+
+def saved_names(out):
+    names = {location_name(p).lower() for p in out.glob("*.conf")}
+    return names | {p.stem.lower() for p in out.glob("*.env")}
+
+
+def pick_source(out):
+    """Keys for new locations come from any config you already have saved."""
+    for path in sorted(out.glob("*.conf")):
+        try:
+            return read_source(path)
+        except SystemExit:
+            continue
+    sys.exit(f"No usable saved .conf in {out} to take your keys from. "
+             "Add one location by hand first (see the README).")
+
+
+def web_mode(mode, argv, out=None, server_list=None):
+    """--search WORDS... / --add NAMES... for the dashboard. Arguments are plain
+    words or names only: anything starting with '-' is refused, because sudoers
+    can only allow these commands with a wildcard."""
+    out = out or Path(DEFAULT_OUT)
+    os.umask(0o077)
+    if any(a.startswith("-") for a in argv):
+        sys.exit("Unexpected option")
+    try:
+        found = locations(load_list(server_list))
+    except (OSError, ValueError, AttributeError) as e:
+        sys.exit(f"Couldn't get the server list: {e}")
+    if not found:
+        sys.exit("No usable locations in the server list (has its format changed?)")
+    existing = saved_names(out)
+
+    if mode == "--search":
+        words = [w.lower() for a in argv for w in re.split(r"[\s_-]+", a) if w]
+        if not words or len(" ".join(argv)) > 60:
+            sys.exit("Give 1 to 60 characters to search for")
+        results = [
+            {"name": name, "region": region, "no_p2p": no_p2p, "saved": name.lower() in existing}
+            for name, (region, _, _, _, no_p2p) in sorted(found.items())
+            if all(w in f"{region} {name}".lower() for w in words)
+        ]
+        print(json.dumps({"results": results[:MAX_RESULTS], "total": len(results)}))
+        return
+
+    if not argv or len(argv) > MAX_ADD:
+        sys.exit(f"Give 1 to {MAX_ADD} location names")
+    for name in argv:
+        if not NAME_ARG_RE.match(name) or name not in found:
+            sys.exit(f"Unknown location: {name}")
+    src = pick_source(out)
+    added, skipped, flags = [], [], {}
+    try:
+        for name in argv:
+            if name.lower() in existing:
+                skipped.append(name)
+                continue
+            _, key, host, _, no_p2p = found[name]
+            write_conf(out / f"Windscribe-{name}-WG.conf", src, key, host)
+            flags[name] = no_p2p
+            added.append(name)
+        save_no_p2p(out, flags)
+    except OSError as e:
+        sys.exit(f"Couldn't write to {out}: {e}")
+    print(json.dumps({"added": added, "skipped": skipped}))
+
+
 def main():
+    if len(sys.argv) > 1 and sys.argv[1] in ("--search", "--add"):
+        web_mode(sys.argv[1], sys.argv[2:])
+        return
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("filters", nargs="*", help="match against region or location name")
     ap.add_argument("--source", help="a .conf downloaded from Windscribe")
@@ -224,12 +313,7 @@ def main():
             if path.exists() and not args.force:
                 skipped += 1
                 continue
-            path.write_text(
-                f"[Interface]\nPrivateKey = {src['PrivateKey']}\nAddress = {src['Address']}\n\n"
-                f"[Peer]\nPublicKey = {key}\nPresharedKey = {src['PresharedKey']}\n"
-                f"Endpoint = {host}:{src['port']}\n"
-            )
-            path.chmod(0o600)
+            write_conf(path, src, key, host)
             wrote += 1
         save_no_p2p(out, flags)
     except PermissionError:

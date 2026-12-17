@@ -407,9 +407,19 @@
                                     Switch
                                 </button>
                             </div>
-                            <button onclick="updateWindscribeLocations()" id="wg-update-btn" class="mt-1.5 text-[10px] font-sans text-slate-500 hover:text-slate-300 disabled:opacity-50 disabled:cursor-not-allowed cursor-pointer">
+                            <button onclick="toggleWindscribeUpdatePanel()" id="wg-update-toggle" class="mt-1.5 text-[10px] font-sans text-slate-500 hover:text-slate-300 cursor-pointer">
                                 Update locations
                             </button>
+                            <div id="wg-update-panel" class="hidden mt-1.5 p-2 rounded-md bg-slate-900/60 border border-slate-800 space-y-2">
+                                <button onclick="updateWindscribeLocations()" id="wg-update-btn" class="w-full bg-slate-700 hover:bg-slate-600 disabled:opacity-50 disabled:cursor-not-allowed text-slate-200 font-sans text-[10px] px-2 py-1.5 rounded-md transition-colors cursor-pointer">
+                                    Refresh saved locations
+                                </button>
+                                <div class="flex gap-1.5">
+                                    <input id="wg-search-input" type="text" maxlength="60" placeholder="Search new locations…" onkeydown="if (event.key === 'Enter') searchWindscribeLocations()" class="flex-1 min-w-0 bg-slate-900 border border-slate-700 rounded-md text-[11px] text-slate-300 px-2 py-1.5 font-mono">
+                                    <button onclick="searchWindscribeLocations()" id="wg-search-btn" class="bg-slate-700 hover:bg-slate-600 disabled:opacity-50 disabled:cursor-not-allowed text-slate-200 font-sans text-[10px] px-2.5 py-1.5 rounded-md transition-colors cursor-pointer">Search</button>
+                                </div>
+                                <div id="wg-search-results" class="space-y-1 max-h-48 overflow-y-auto"></div>
+                            </div>
                             <div id="wg-switch-result" class="text-[10px] font-mono mt-1.5 hidden"></div>
                         </div>
                     </div>
@@ -915,7 +925,7 @@
         async function updateWindscribeLocations() {
             const btn = document.getElementById('wg-update-btn');
             const resultEl = document.getElementById('wg-switch-result');
-            if (!confirm("Update server keys and endpoints for your saved Windscribe locations? The current tunnel isn't touched.")) return;
+            if (!confirm("Refresh server keys and endpoints for your saved Windscribe locations? The current tunnel isn't touched.")) return;
 
             btn.disabled = true;
             btn.innerText = "Updating...";
@@ -933,7 +943,106 @@
                 console.error("Windscribe update dropped:", e);
             } finally {
                 btn.disabled = false;
-                btn.innerText = "Update locations";
+                btn.innerText = "Refresh saved locations";
+            }
+        }
+
+        function toggleWindscribeUpdatePanel() {
+            document.getElementById('wg-update-panel').classList.toggle('hidden');
+        }
+
+        function windscribeNote(box, text, cls) {
+            const el = document.createElement('div');
+            el.className = `text-[10px] font-mono ${cls}`;
+            el.textContent = text;
+            box.appendChild(el);
+        }
+
+        async function searchWindscribeLocations() {
+            const input = document.getElementById('wg-search-input');
+            const btn = document.getElementById('wg-search-btn');
+            const box = document.getElementById('wg-search-results');
+            const q = input.value.trim();
+            box.replaceChildren();
+            if (q.length < 2) { windscribeNote(box, 'Type at least 2 characters.', 'text-slate-500'); return; }
+
+            btn.disabled = true;
+            btn.innerText = '...';
+            try {
+                const res = await fetch('/api/windscribe/search?q=' + encodeURIComponent(q));
+                const data = await res.json();
+                if (!res.ok) { windscribeNote(box, data.detail || 'Search failed.', 'text-rose-400'); return; }
+                if (!data.results.length) { windscribeNote(box, 'No matches.', 'text-slate-500'); return; }
+                for (const r of data.results) {
+                    const row = document.createElement('div');
+                    row.className = 'flex items-center justify-between gap-2 text-[10px] font-mono';
+                    const label = document.createElement('span');
+                    label.className = 'truncate text-slate-300';
+                    label.textContent = r.name;
+                    label.title = r.region;
+                    if (r.no_p2p) {
+                        const tag = document.createElement('span');
+                        tag.className = 'ml-1 text-amber-400';
+                        tag.textContent = 'no P2P';
+                        label.appendChild(tag);
+                    }
+                    row.appendChild(label);
+                    if (r.saved) {
+                        const saved = document.createElement('span');
+                        saved.className = 'text-slate-500';
+                        saved.textContent = 'saved';
+                        row.appendChild(saved);
+                    } else {
+                        const add = document.createElement('button');
+                        add.className = 'bg-emerald-600 hover:bg-emerald-500 disabled:opacity-50 disabled:cursor-not-allowed text-white font-sans text-[10px] px-2 py-0.5 rounded cursor-pointer';
+                        add.textContent = 'Add';
+                        add.onclick = () => addWindscribeLocation(r.name, add);
+                        row.appendChild(add);
+                    }
+                    box.appendChild(row);
+                }
+                if (data.total > data.results.length) {
+                    windscribeNote(box, `Showing ${data.results.length} of ${data.total} — narrow the search.`, 'text-slate-500');
+                }
+            } catch (e) {
+                windscribeNote(box, 'Request failed — check your connection.', 'text-rose-400');
+                console.error("Windscribe search dropped:", e);
+            } finally {
+                btn.disabled = false;
+                btn.innerText = 'Search';
+            }
+        }
+
+        async function addWindscribeLocation(name, btn) {
+            const resultEl = document.getElementById('wg-switch-result');
+            btn.disabled = true;
+            btn.textContent = '...';
+            try {
+                const res = await fetch('/api/windscribe/add', {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify({ names: [name] })
+                });
+                const data = await res.json();
+                resultEl.classList.remove('hidden');
+                if (res.ok) {
+                    btn.textContent = 'added';
+                    resultEl.className = "text-[10px] font-mono mt-1.5 text-emerald-400";
+                    resultEl.innerText = data.added.length ? `Added ${name}.` : `${name} was already saved.`;
+                    loadWindscribeLocations().then(loadWindscribeStatus);
+                } else {
+                    btn.disabled = false;
+                    btn.textContent = 'Add';
+                    resultEl.className = "text-[10px] font-mono mt-1.5 text-rose-400";
+                    resultEl.innerText = data.detail || "Add failed.";
+                }
+            } catch (e) {
+                btn.disabled = false;
+                btn.textContent = 'Add';
+                resultEl.classList.remove('hidden');
+                resultEl.className = "text-[10px] font-mono mt-1.5 text-rose-400";
+                resultEl.innerText = "Request failed — check your connection.";
+                console.error("Windscribe add dropped:", e);
             }
         }
 
