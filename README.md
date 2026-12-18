@@ -236,7 +236,8 @@ A few things are currently hardcoded in `main.py` rather than pulled from
 - `SERVICES_TO_MONITOR` — the list of systemd units shown in "Core Services
   Daemon" and available to the Process Monitor's "Restart" action
   (defaults to Jellyfin, Pi-hole FTL, qBittorrent, a WireGuard tunnel named
-  `windscribe`, and Tailscale)
+  `windscribe`, Tailscale, Samba, and the arr stack: `sonarr`, `radarr`,
+  `prowlarr` and `seerr`; units that aren't installed just show as inactive)
 - The network interface used for throughput stats (defaults to `eth0`,
   falls back to auto-detecting the first non-loopback interface)
 - `HIGH_CPU_THRESHOLD` / `HANG_SUSTAIN_CYCLES` and similar process-monitor
@@ -279,7 +280,7 @@ sudo journalctl -u dashboard -n 200 | grep -i "Config Warning"   # should be emp
 | Drive Unmount | `POST /api/control/unmount` → `sudo umount` | Plain (never forced) unmount, only for mount points currently in `/proc/mounts`. System mounts (`/`, `/boot/firmware`, `/home`, …) are refused server-side. Fails with "target is busy" if a service still has files open on the drive. To bring drives back, use **Mount All** (below). |
 | Drive Mount All | `POST /api/control/mount-all` → `sudo mount -a` | Mounts every `/etc/fstab` entry that isn't mounted yet (skips `noauto`), so unmounted drives reappear as cards. The widget lists which fstab drives are currently unmounted (and flags ones that aren't plugged in), and highlights the button when there's something it can mount. Safe to click with everything already mounted. Only mounts what's already in fstab — the dashboard can't mount arbitrary devices. |
 | Process Monitor | `/proc/[pid]/stat`, `/status`, `/cmdline` | Flags sustained ≥80% CPU or `D`-state processes; can terminate/kill any listed PID, or `systemctl restart` if it maps to a monitored service |
-| Core Services Daemon | `systemctl is-active` | Start/stop/restart any service in `SERVICES_TO_MONITOR` |
+| Core Services Daemon | `systemctl is-active` | Start/stop/restart any service in `SERVICES_TO_MONITOR`. Sonarr, Radarr, Prowlarr, Seerr, Jellyfin, Pi-hole and qBittorrent rows carry an open-in-new-tab link (Tailscale IP from `TAILSCALE_IP` plus the port from the service's `*_URL`) |
 | Hardware Controls | `shutdown` | Reboot / shutdown the host |
 | Package Manager | `apt-get -s upgrade` / `apt-get upgrade -y` | Debian/Ubuntu-specific |
 | Network Protection (Pi-hole) | Pi-hole v6 API (`/api/dns/blocking`, `/api/stats/...`) | Enable/disable blocking, timed disable, top blocked domains |
