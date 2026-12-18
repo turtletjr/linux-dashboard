@@ -547,7 +547,13 @@ SERVICES_TO_MONITOR = [
     "qbittorrent",
     "wg-quick@windscribe",
     "tailscaled",
-    "smbd"
+    "smbd",
+    # The arr stack (native installs: Servarr script units, and Seerr built from source).
+    # Each has a web UI link in its row, built from TAILSCALE_IP + the port in its *_URL setting.
+    "sonarr",
+    "radarr",
+    "prowlarr",
+    "seerr",
 ]
 
 # windscribe-switch (source: ./windscribe-switch in this repo, installed at
